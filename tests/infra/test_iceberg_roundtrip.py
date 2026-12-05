@@ -12,7 +12,9 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from pyiceberg.io.pyarrow import PyArrowFile
+from fsspec.implementations.local import LocalFileSystem
+from pyarrow.fs import FSSpecHandler, PyFileSystem
+from pyiceberg.io import pyarrow as iceberg_arrow
 from pyiceberg.manifest import DataFile, DataFileContent, FileFormat
 from pyiceberg.schema import Schema
 from pyiceberg.table import DataScan
@@ -255,17 +257,19 @@ class TestColumnAndLimitPushdown:
     def test_limit_stops_opening_parquet_files(
         self, iceberg_env, monkeypatch, limit, snapshot, expected_rows, expected_files,
     ):
+        table = iceberg_env["table"]
         opened = set()
-        original_open = PyArrowFile.open
 
-        def track_data_file(file, *args, **kwargs):
-            if file.location.endswith(".parquet"):
-                opened.add(file.location)
-            return original_open(file, *args, **kwargs)
+        class TrackingFileSystem(LocalFileSystem):
+            def open(self, path, mode="rb", **kwargs):
+                if path.endswith(".parquet"):
+                    opened.add(path)
+                return super().open(path, mode, **kwargs)
 
-        monkeypatch.setattr(PyArrowFile, "open", track_data_file)
+        filesystem = PyFileSystem(FSSpecHandler(TrackingFileSystem()))
+        monkeypatch.setattr(table.io, "fs_by_scheme", lambda *_: filesystem)
         rows = read_with_duckdb(
-            iceberg_env["table"],
+            table,
             snapshot_id=iceberg_env[snapshot] if snapshot else None,
             columns=["filed_date", "company_id"],
             limit=limit,
@@ -321,19 +325,18 @@ class TestColumnAndLimitPushdown:
             task.delete_files.add(delete_file)
         monkeypatch.setattr(DataScan, "plan_files", lambda scan: iter(tasks))
 
-        delete_opens = []
-        original_open = PyArrowFile.open
+        delete_reads = []
+        original_read_deletes = iceberg_arrow._read_deletes
 
-        def track_delete(file, *args, **kwargs):
-            if file.location == str(delete_path):
-                delete_opens.append(file.location)
-            return original_open(file, *args, **kwargs)
+        def track_delete(io, data_file):
+            delete_reads.append(data_file.file_path)
+            return original_read_deletes(io, data_file)
 
-        monkeypatch.setattr(PyArrowFile, "open", track_delete)
+        monkeypatch.setattr(iceberg_arrow, "_read_deletes", track_delete)
         rows = read_with_duckdb(table, columns=["company_id"], limit=4)
 
         assert sorted(row["company_id"] for row in rows) == ["COMP_B", "COMP_B", "COMP_C"]
-        assert len(delete_opens) == 1
+        assert delete_reads == [str(delete_path)]
 
     def test_limit_none_returns_all_rows(self, iceberg_env):
         assert len(read_with_duckdb(iceberg_env["table"], limit=None)) == 6
