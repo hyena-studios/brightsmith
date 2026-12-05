@@ -572,7 +572,27 @@ def run_rules(
 
     Returns:
         Run result dict with run_id, summary stats, and per-rule results.
+
+    Raises:
+        ShadowRunRefused: for a shadow run, when another shadow run holds the
+            project's slot or free memory is below the floor
+            (``brightsmith.infra.chaos_monkey.guard``).
     """
+    if shadow:
+        from brightsmith.infra.chaos_monkey.guard import shadow_run_slot
+
+        with shadow_run_slot("dq_runner run --shadow"):
+            return _run_rules(spec, priority, catalog, shadow, rule_filter)
+    return _run_rules(spec, priority, catalog, shadow, rule_filter)
+
+
+def _run_rules(
+    spec: str | None,
+    priority: str | None,
+    catalog,
+    shadow: bool,
+    rule_filter: Callable[[dict], bool] | None,
+) -> dict:
     if catalog is None:
         catalog = get_catalog(_cfg("WAREHOUSE_PATH"), _cfg("CATALOG_PATH"))
 
@@ -996,8 +1016,14 @@ def main() -> None:
             msg = r.get("message", f"→ {r['status']}")
             print(f"{r['rule_id']}: {msg}")
     elif args.command == "run":
+        from brightsmith.infra.chaos_monkey.guard import ShadowRunRefused
+
         print("Executing DQ rules against Iceberg data...")
-        result = run_rules(spec=args.spec, priority=args.priority, shadow=args.shadow)
+        try:
+            result = run_rules(spec=args.spec, priority=args.priority, shadow=args.shadow)
+        except ShadowRunRefused as exc:
+            print(str(exc), file=sys.stderr)
+            sys.exit(1)
         print(f"\nRun {result['run_id']} complete:")
         print(f"  Total: {result['rules_total']} | Passed: {result['rules_passed']} | Failed: {result['rules_failed']}")
         print(f"  P0 gate: {'PASS' if result['p0_passed'] else 'FAIL'}")

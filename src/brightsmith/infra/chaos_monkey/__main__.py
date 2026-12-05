@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from datetime import UTC
 from pathlib import Path
 
@@ -57,17 +58,27 @@ def main() -> None:
 
 def _cmd_inject(args) -> None:
     from brightsmith.config import CATALOG_PATH, WAREHOUSE_PATH
+    from brightsmith.infra.chaos_monkey.guard import ShadowRunRefused, shadow_run_slot
     from brightsmith.infra.chaos_monkey.injector import ChaosInjector, InjectionConfig
+    from brightsmith.infra.chaos_monkey.safety import SHADOW_PREFIX, SafetyGate
     from brightsmith.infra.iceberg_setup import get_catalog, read_with_duckdb
 
     ns, tbl = args.table.split(".")
-    catalog = get_catalog(WAREHOUSE_PATH, CATALOG_PATH)
-    source = catalog.load_table(args.table)
-    records = read_with_duckdb(source)
+    # Safety and resource checks come before the table is read: reading it is
+    # what costs the memory.
+    SafetyGate.check(f"{SHADOW_PREFIX}{ns}")
+    try:
+        with shadow_run_slot(f"chaos inject {args.table}"):
+            catalog = get_catalog(WAREHOUSE_PATH, CATALOG_PATH)
+            source = catalog.load_table(args.table)
+            records = read_with_duckdb(source)
 
-    injection_config = InjectionConfig(rate=args.rate, seed=args.seed)
-    injector = ChaosInjector(catalog, injection_config)
-    _, manifest = injector.inject(ns, tbl, records)
+            injection_config = InjectionConfig(rate=args.rate, seed=args.seed)
+            injector = ChaosInjector(catalog, injection_config)
+            _, manifest = injector.inject(ns, tbl, records)
+    except ShadowRunRefused as exc:
+        print(str(exc), file=sys.stderr)
+        sys.exit(1)
 
     manifest_dir = config.PROJECT_ROOT / "governance" / "chaos-manifests"
     from datetime import datetime

@@ -202,9 +202,24 @@ class ChaosInjector:
         Returns:
             (corrupted_records, manifest) — the corrupted data and a manifest
             documenting every corruption.
+
+        Raises:
+            ShadowRunRefused: another shadow run holds the project's slot, or
+                free memory is below the floor (see ``guard``).
         """
+        from brightsmith.infra.chaos_monkey.guard import shadow_run_slot
+
+        SafetyGate.check(f"{SHADOW_PREFIX}{source_namespace}")
+        with shadow_run_slot(f"chaos inject {source_namespace}.{source_table}"):
+            return self._inject(source_namespace, source_table, records)
+
+    def _inject(
+        self,
+        source_namespace: str,
+        source_table: str,
+        records: list[dict],
+    ) -> tuple[list[dict], ChaosManifest]:
         shadow_ns = f"{SHADOW_PREFIX}{source_namespace}"
-        SafetyGate.check(shadow_ns)
 
         # Load source schema for introspection
         source = self.catalog.load_table(f"{source_namespace}.{source_table}")
