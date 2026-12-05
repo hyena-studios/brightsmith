@@ -6,7 +6,7 @@ Physical-only, quick and dirty. No data modeling gates.
 
 0. @document-extractor — **Document sources only** (PDFs, scans, spreadsheets). Runs BEFORE ingestion: turns source documents into structured, per-document row artifacts in `data/extracted/` that the step-2 `BaseIngestor` then loads. Skipped entirely for API/JSON/CSV sources, which `BaseIngestor.fetch()` reads directly. See "Document Sources" below.
 1. @governance-reviewer — Pre-implementation review
-2. @primary-agent — Implementation (ingest raw data via BaseIngestor)
+2. @primary-agent — Implementation (ingest raw data via BaseIngestor). The orchestrating session itself, not a dispatched agent; see the zone skills.
 3. @data-analyst — EDA on raw data (distributions, outliers, edge cases, threshold evidence, **domain discovery**)
 4. @domain-context — Synthesize domain knowledge from EDA into `governance/domain-context.md` (canonical domain context for all downstream agents). Includes **EDA-informed user interview**: generates 5-10 targeted questions from EDA findings (temporal patterns, grain/uniqueness, domain semantics, known edge cases, external context), presents to user, flags unanswered questions as risks with mandatory DQ rule requirements.
 5. @dq-rule-writer — Write raw DQ rules from EDA report + domain context (completeness, validity, volume, freshness)

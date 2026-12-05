@@ -14,7 +14,7 @@ Silver and Gold zones include data modeling gates. The pipeline auto-detects **g
 5. @data-analyst — EDA on source data (profile what will populate base tables, inform thresholds)
 6. @dq-rule-writer — Write base DQ rules from EDA report + logical model (uniqueness, referential integrity, consistency, coverage)
 7. @semantic-modeler — Generate **physical model** from approved logical
-8. @primary-agent — Implementation (must match approved physical model)
+8. @primary-agent — Implementation (must match approved physical model). The orchestrating session itself, not a dispatched agent; see the zone skills.
 9. @cab-agent — Schema change review (skipped for new tables; classifies PATCH/MINOR/MAJOR, maps blast radius, proposes fork for MAJOR)
 10. @dq-engineer — Execute all rules against real data, produce scorecard
 11. @chaos-monkey — 5-cycle adversarial hardening:
