@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+import re
 import sys
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -34,6 +35,22 @@ from brightsmith.domain_loader import DomainManifest, SourceConfig
 from brightsmith.infra.iceberg_setup import append_data, get_catalog, read_with_duckdb
 
 logger = logging.getLogger(__name__)
+
+_ENTITY_PLACEHOLDER = re.compile(r"\{entity_id(?::([^{}]*))?\}")
+
+
+def _format_entity_id(entity_id: Any, spec: str | None) -> str:
+    """Format an entity id with a template's format spec. YAML keys may load
+    as str or int, so a numeric spec (``010d``) gets an int when it can."""
+    if not spec:
+        return str(entity_id)
+    value = entity_id
+    if isinstance(value, str) and spec[-1:] in "bcdoxXn" and value.lstrip("-").isdigit():
+        value = int(value)
+    try:
+        return format(value, spec)
+    except (TypeError, ValueError):
+        return str(entity_id)
 
 
 class BaseIngestor(ABC):
@@ -86,13 +103,17 @@ class BaseIngestor(ABC):
     def get_source_url(self, entity_id: Any, method: str) -> str:
         """Return the source URL for lineage/audit purposes.
 
-        Override this for custom URL formatting. Default uses the
-        url_template from the fetch config.
+        Override this for custom URL formatting. Default: the fetch config's
+        ``url_template`` with ``{entity_id}`` (and any format spec, such as
+        ``{entity_id:010d}``) filled in for this entity. It used to return the
+        template itself, so every row's ``source_url`` held the placeholder.
+        Other placeholders stay as written: a template may carry a credential
+        placeholder, which must never be filled into data or lineage.
         """
         fetch_config = self.source.fetch.get(method, {})
         url_template = fetch_config.get("url_template", "")
         if url_template:
-            return url_template
+            return _ENTITY_PLACEHOLDER.sub(lambda m: _format_entity_id(entity_id, m.group(1)), url_template)
         return fetch_config.get("url", f"{self.manifest.name}:{self.source.name}")
 
     def _get_or_create_table(self, warehouse_path: Path, catalog_path: Path):
@@ -266,14 +287,14 @@ class BaseIngestor(ABC):
         try:
             from brightsmith.infra.lineage import emit_complete, emit_start
 
-            source_url = self.get_source_url(
-                list(results.keys())[0] if results else "unknown",
-                "api",
-            )
+            # One input per entity fetched, each its real URL.
+            input_urls = [self.get_source_url(entity_id, "api") for entity_id in results] or [
+                self.get_source_url("unknown", "api")
+            ]
 
             run_id = emit_start(
                 job_name=f"ingest:{self.source.name}",
-                input_tables=[source_url],
+                input_tables=input_urls,
                 output_table=self.source.full_table_name,
                 producer="BaseIngestor",
                 spec_reference=spec_reference,

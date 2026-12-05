@@ -411,3 +411,41 @@ class TestBuildExistingGrainsColumnPruning:
         assert len(calls) == 1
         assert calls[0].get("columns") == ["id", "name"]
         assert grains == {("1", "alpha")}
+
+
+class TestSourceUrl:
+    """source_url used to be the raw template, placeholder and all."""
+
+    def _ingestor(self, template: str) -> SimpleIngestor:
+        source = _make_source_config(fetch={"api": {"url_template": template}})
+        return SimpleIngestor(source, _make_manifest(source), {})
+
+    def test_entity_id_is_filled_with_its_format_spec(self):
+        ing = self._ingestor("https://data.sec.gov/api/xbrl/companyfacts/CIK{entity_id:010d}.json")
+        assert ing.get_source_url(320193, "api") == "https://data.sec.gov/api/xbrl/companyfacts/CIK0000320193.json"
+
+    def test_string_entity_ids_take_numeric_specs(self):
+        """YAML entity keys can load as strings."""
+        ing = self._ingestor("https://x/CIK{entity_id:010d}.json")
+        assert ing.get_source_url("789019", "api") == "https://x/CIK0000789019.json"
+
+    def test_plain_placeholder(self):
+        assert self._ingestor("https://x/{entity_id}").get_source_url("abc", "api") == "https://x/abc"
+
+    def test_other_placeholders_are_never_filled(self):
+        """A credential placeholder must not end up in data or lineage."""
+        template = "https://x/?UserID={api_key}&id={entity_id}"
+        assert self._ingestor(template).get_source_url(7, "api") == "https://x/?UserID={api_key}&id=7"
+
+    def test_unusable_spec_falls_back_to_the_plain_id(self):
+        assert self._ingestor("https://x/{entity_id:010d}").get_source_url("AAPL", "api") == "https://x/AAPL"
+
+    def test_ingested_rows_carry_their_own_entity_url(self, tmp_workspace):
+        test_data = {1: [{"id": 1, "name": "a", "value": "1"}], 2: [{"id": 2, "name": "b", "value": "2"}]}
+        source = _make_source_config(fetch={"api": {"url_template": "https://x/{entity_id:03d}"}})
+        SimpleIngestor(source, _make_manifest(source), test_data).ingest(
+            warehouse_path=tmp_workspace["warehouse"], catalog_path=tmp_workspace["catalog"]
+        )
+        table = get_catalog(tmp_workspace["warehouse"], tmp_workspace["catalog"]).load_table("bronze.test_data")
+        urls = {r["id"]: r["source_url"] for r in read_with_duckdb(table)}
+        assert urls == {1: "https://x/001", 2: "https://x/002"}
