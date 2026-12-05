@@ -23,13 +23,17 @@ Raw JSON/CSV/API  →  ⛏️ Bronze  →  ⚒️ Silver  →  🥇 Gold  →  �
 
 You have a raw data source — an API, a directory of files, a database — and you want AI agents to answer questions about it reliably. Between those two points sits the work nobody budgets for: profiling the data, normalizing identifiers, writing quality rules, documenting business terms, tracking lineage, and versioning contracts so that when an agent quotes a number, the number is right and you can prove where it came from.
 
-Most pipeline frameworks assume you do that work by hand and know the domain upfront. Brightsmith inverts both assumptions: **26 specialized AI agents do the data engineering**, and the framework **discovers the domain from the data itself** — profiling it, interviewing you about what it found, and writing a canonical domain-context document every downstream agent reads. The output is a set of Apache Iceberg tables with executable quality rules, machine-readable contracts, column-level lineage, and an MCP server that serves the data to any AI client with governance metadata attached to every response.
+Most pipeline frameworks assume you do that work by hand and know the domain upfront. Brightsmith inverts both assumptions: **a team of 26 AI agents, modeled on an enterprise data organization, does the data engineering**, and the framework **discovers the domain from the data itself** — profiling it, interviewing you about what it found, and writing a canonical domain-context document every downstream agent reads. The output is a set of Apache Iceberg tables with executable quality rules, machine-readable contracts, column-level lineage, and an MCP server that serves the data to any AI client with governance metadata attached to every response.
 
-Brightsmith was extracted from a production SEC EDGAR financial pipeline and field-tested by [FutureProof](https://github.com/jcernauske/futureproof-data), an education/career-outcomes product built on 8 federal data sources. Same rigor, any data.
+Brightsmith was extracted from a production SEC EDGAR financial pipeline and runs [FutureProof](https://futureproof.hyenastudios.com), a production education and career-outcomes product built on 8 federal data sources. Same rigor, any data.
+
+### Why the whole enterprise apparatus
+
+Brightsmith deliberately goes past what a small project needs. Its roster is the full governance org chart of a regulated enterprise (data stewards, a change advisory board, BCBS 239 and adversarial auditors, CDE and PII taggers, contracts, lineage, golden datasets, human approval gates), because the question it exists to answer is how much of that apparatus AI agents can actually carry. Running all of it against a production product has a clear answer so far: controls that run on every write hold, and controls that live as documents drift. The [roadmap](docs/ROADMAP.md) is about making every one of those controls load-bearing.
 
 ## Status
 
-**Alpha (0.5.x), actively developed.** The core pipeline, governance database, and MCP zone are functional and tested (more than 850 tests, CI-gated lint/type/coverage, plus a wheel-install smoke test that scaffolds and runs a project from scratch on every push). Interfaces may still change between minor versions — see [Roadmap and known limitations](#roadmap-and-known-limitations).
+**Alpha (0.5.x), actively developed.** The core pipeline, governance database, and MCP zone are functional and tested (more than 950 tests, CI-gated lint/type/coverage, plus a wheel-install smoke test that scaffolds and runs a project from scratch on every push). Interfaces may still change between minor versions — see [Roadmap and known limitations](#roadmap-and-known-limitations).
 
 Maintainer: [Jeff Cernauske](https://github.com/jcernauske) · Issues: [GitHub issue tracker](https://github.com/hyena-studios/brightsmith/issues)
 
@@ -37,7 +41,7 @@ Maintainer: [Jeff Cernauske](https://github.com/jcernauske) · Issues: [GitHub i
 
 - **Discovers the domain from the data.** An analyst agent profiles your raw tables, a domain-context agent interviews you about what it found, and the resulting `domain-context.md` becomes the single source of domain truth for all downstream agents — no drift, no independent assumptions.
 - **Runs two ways with the same core.** As a Claude Code plugin (agents orchestrate every step through approval gates) or fully headless (`python -m brightsmith.run` — pure Python, no LLM calls, cron/Airflow-ready).
-- **Executes data quality rules against real data.** SQL rules with P0/P1/P2 priorities run against live Iceberg tables via DuckDB; P0 failures block the pipeline. Rules follow a PROPOSED → APPROVED → ACTIVE lifecycle with a human-approval toggle.
+- **Executes data quality rules against real data.** SQL rules with P0/P1/P2 priorities run against live Iceberg tables via DuckDB; a P0 failure stops the pipeline before the next zone. Rules follow a PROPOSED → APPROVED → ACTIVE lifecycle with a human-approval toggle.
 - **Hardens rules adversarially.** A chaos-monkey module injects type-appropriate corruptions into shadow tables across escalating cycles until the rule set catches everything it should.
 - **Writes idempotently.** Every derived row gets a deterministic SHA-256 grain ID; re-running a pipeline with the same data produces zero new rows, at every zone.
 - **Serves data to AI agents with governance attached.** The MCP zone exposes governed tables through read-only, injection-hardened SQL tools; every response carries contract version, DQ status, and lineage so the client can calibrate confidence.
@@ -257,6 +261,9 @@ CI runs all four on Python 3.11 and 3.12, plus a warehouse-relocation guard. Two
 
 ## Roadmap and known limitations
 
+The full plan, and what has shipped from it, is in [docs/ROADMAP.md](docs/ROADMAP.md).
+
+- **The DQ gate runs after a zone commits.** A P0 failure stops the run before the next zone, but the failing rows are already readable. Running each table's rules against the staged write before it commits is in progress ([roadmap item 11](docs/ROADMAP.md#in-progress-protection-on-the-write-path-11-and-13-ship-in-060)).
 - **Governance database compaction is manual.** Snapshot expiration is documented (above) but not scheduled automatically; automation is planned.
 - **MCP row-level security is deferred.** The SQL surface is read-only and injection-hardened, but per-user entitlements wait until non-localhost deployment is a real use case.
 - **The agent pipeline requires Claude Code.** Headless mode covers execution and validation, but domain *discovery* (EDA interview, context synthesis) is agent-only today.

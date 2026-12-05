@@ -1,5 +1,5 @@
 """In-process coverage tests for pipeline_gate.py's validation, transition,
-status, audit, and CLI surfaces (W1 — docs/technical-audit-2026-07-02.md,
+status, audit, and CLI surfaces (W1 — the 2026-07-02 technical review,
 finding H3: "governance enforcement core is the least-tested code in the
 repo", 25% coverage).
 

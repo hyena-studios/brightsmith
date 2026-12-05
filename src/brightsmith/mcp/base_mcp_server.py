@@ -46,7 +46,7 @@ from brightsmith.infra.iceberg_setup import get_catalog, list_catalog_table_loca
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# SQL identifier validation (W3c/d — docs/technical-audit-2026-07-02.md M1/M6)
+# SQL identifier validation (W3c/d — the 2026-07-02 technical review M1/M6)
 # ---------------------------------------------------------------------------
 
 # Table/namespace/column identifiers are validated against this strict
@@ -611,7 +611,7 @@ class BaseMCPServer:
         """Return a ready-to-query DuckDB connection with every current
         Iceberg table registered as a view.
 
-        Design (docs/technical-audit-2026-07-02.md M6 / W3d): a PERSISTENT
+        Design (the 2026-07-02 technical review M6 / W3d): a PERSISTENT
         connection is cached on the instance and reused across
         ``query_iceberg``/``query_iceberg_simple`` calls instead of being
         rebuilt from scratch every time. Each call still pays one CHEAP
@@ -686,7 +686,7 @@ class BaseMCPServer:
             # `iceberg_scan` can still read warehouse files while everything
             # else (read_csv, read_parquet outside the warehouse, COPY, …)
             # stays blocked. Verified empirically against the pinned DuckDB
-            # 1.5.0 (uv.lock) — see docs/technical-audit-2026-07-02.md sketch A.
+            # 1.5.0 (uv.lock) — see the 2026-07-02 technical review sketch A.
             con.execute("SET allowed_directories = ?", [sorted(allowed_roots)])
             # Disable all other file-system access (read_csv, COPY TO, read_parquet, …).
             # Pragma name verified against DuckDB 1.5.0 (uv.lock).
@@ -777,7 +777,7 @@ class BaseMCPServer:
     ) -> list[dict]:
         """Query an Iceberg table with simple filters — predicate pushdown.
 
-        Docs/technical-audit-2026-07-02.md M1/W3c: this used to read the
+        The 2026-07-02 technical review M1/W3c: this used to read the
         WHOLE table into Python (``read_with_duckdb``) and filter/limit
         there. It now builds a parameterized SQL statement against the
         cached ``iceberg_scan`` view (see ``_ensure_query_connection``, M6)

@@ -1,4 +1,4 @@
-"""Tests for hooks/ensure-installed.sh (W6 — docs/technical-audit-2026-07-02.md
+"""Tests for hooks/ensure-installed.sh (W6 — the 2026-07-02 technical review
 finding M8: the SessionStart hook used to be a silent, environment-blind
 `pip show || pip install` one-liner with no failure signal).
 

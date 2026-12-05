@@ -204,7 +204,7 @@ class TestEdgeCases:
 
 
 # ---------------------------------------------------------------------------
-# W3a — read_with_duckdb(columns=, limit=) (docs/technical-audit-2026-07-02.md
+# W3a — read_with_duckdb(columns=, limit=) (the 2026-07-02 technical review
 # M1: full-table materialization was the default read pattern everywhere).
 # ---------------------------------------------------------------------------
 

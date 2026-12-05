@@ -13,7 +13,7 @@ Brightsmith uses [Semantic Versioning](https://semver.org/).
 
 - **The chaos monkey's safety gate reads `BRIGHTSMITH_ENV`, as its docs say.** It still read the pre-rename `GRIST_ENV`, so the documented command (`CHAOS_MONKEY_ENABLED=True BRIGHTSMITH_ENV=dev`) was refused. `GRIST_ENV` is still honoured with a `DeprecationWarning` when `BRIGHTSMITH_ENV` is unset, like the other `GRIST_*` variables; `BRIGHTSMITH_ENV` wins when both are set.
 
-### Zone namespaces come from the manifest (2026-09-08 audit, Phase 1 item 13)
+### Zone namespaces come from the manifest (roadmap item 13)
 
 Spec: `docs/specs/consumer-audit-item13-zone-namespaces.md`.
 
@@ -27,7 +27,7 @@ Spec: `docs/specs/consumer-audit-item13-zone-namespaces.md`.
 
 ## [0.5.0] — 2026-10-24
 
-_Remediation batch driven by `docs/technical-audit-2026-07-02.md`. Round 1 closed every Critical/High finding (C1, H1, H2, H4, H5). Round 2 (this batch) closes the remaining Definition-of-done items: consumer-journey CI, `pipeline_gate.py`/`run.py` coverage (H3), read-path scalability across every hot path including contract verification (M1/M6), DQ rules executing exactly once per pipeline run (M2), DQ rule lifecycle enforcement — **BREAKING** (M3), the SessionStart hook (M8), and governance-DB/hygiene documentation (M5/L5)._
+_Remediation batch driven by the 2026-07-02 technical review. Round 1 closed every Critical/High finding (C1, H1, H2, H4, H5). Round 2 (this batch) closes the remaining Definition-of-done items: consumer-journey CI, `pipeline_gate.py`/`run.py` coverage (H3), read-path scalability across every hot path including contract verification (M1/M6), DQ rules executing exactly once per pipeline run (M2), DQ rule lifecycle enforcement — **BREAKING** (M3), the SessionStart hook (M8), and governance-DB/hygiene documentation (M5/L5)._
 
 ### Open-source readiness
 

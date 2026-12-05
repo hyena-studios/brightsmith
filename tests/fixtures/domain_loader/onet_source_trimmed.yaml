@@ -1,5 +1,5 @@
 # Trimmed fixture, modeled on futureproof-data's domain/sources/onet.yaml
-# (a real field project — see docs/technical-audit-2026-07-02.md, H5.1).
+# (a real field project — see the 2026-07-02 technical review, H5.1).
 #
 # The real source declares 5 O*NET tables under `tables:` as a mapping
 # keyed by table name, each carrying its own `source_file`/`dedup_grain`.

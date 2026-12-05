@@ -3,7 +3,7 @@
 **Status:** IN REVIEW
 **Zone:** Infrastructure (cross-cutting)
 **Created:** 2026-10-24
-**Source:** `docs/technical-audit-2026-09-08.md` §10 Phase 1 item 13, with evidence in §1 (row 13) and §3 (P0 zone gate)
+**Source:** `docs/ROADMAP.md` item 13 (from the 2026-09-08 technical review)
 **Related Specs:** `consumer-audit-phase0-silent-failures.md`, `medallion-rename.md`, `headless-pipeline-runner.md`
 
 ---

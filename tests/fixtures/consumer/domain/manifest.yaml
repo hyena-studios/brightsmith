@@ -1,5 +1,5 @@
 # Domain manifest for the wheel-install consumer-journey smoke test
-# (W2 — docs/technical-audit-2026-07-02.md Theme 1 / task 2.1).
+# (W2 — the 2026-07-02 technical review Theme 1 / task 2.1).
 #
 # This is copied verbatim into a freshly `brightsmith.setup init`-scaffolded
 # project by scripts/consumer_journey_smoke.sh. It exercises the exact

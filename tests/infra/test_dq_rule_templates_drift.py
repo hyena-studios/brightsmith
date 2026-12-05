@@ -1,5 +1,5 @@
 """Drift guard: the packaged DQ rule template copy must never diverge from
-the canonical governance/ copy (W7b — docs/technical-audit-2026-07-02.md).
+the canonical governance/ copy (W7b — the 2026-07-02 technical review).
 
 Two copies of the mandatory gold-zone DQ rule templates exist by design (see
 governance/dq-rule-templates/README.md): `governance/dq-rule-templates/` is

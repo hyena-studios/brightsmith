@@ -4,7 +4,7 @@
 **Zone:** Infrastructure (cross-cutting)
 **Primary Agent:** @primary-agent (model-routed per work package — see Model Routing)
 **Created:** 2026-06-11
-**Source:** `docs/technical-audit-2026-06-10.md` (full evidence, file:line citations, severity ratings)
+**Source:** the 2026-06-10 technical review (full evidence, file:line citations, severity ratings)
 **Related Specs:** `iceberg-authoritative-governance-and-zone-names.md` (introduced the regression this spec repairs), `governance-database-only.md`, `infra-framework-hardening.md`
 
 ---
@@ -13,7 +13,7 @@
 
 ```
 Read docs/specs/audit-remediation-open-source-readiness.md in its entirety, then
-read docs/technical-audit-2026-06-10.md for the evidence behind every work package.
+read the 2026-06-10 technical review for the evidence behind every work package.
 
 You are the ORCHESTRATOR. You do not write code yourself. You spawn subagents with
 the model specified in the Model Routing table (Agent tool, `model: "opus"` or
@@ -159,7 +159,7 @@ specifies the change (mechanical fixes, scaffolding, doc edits). Reviews are alw
 
 ## Technical Design
 
-> Audit finding IDs (A1, Q1, …) refer to `docs/technical-audit-2026-06-10.md`. Implementing
+> Audit finding IDs (A1, Q1, …) refer to the 2026-06-10 technical review. Implementing
 > agents MUST read the cited audit section before coding — it contains the file:line evidence
 > and the reproduction steps.
 

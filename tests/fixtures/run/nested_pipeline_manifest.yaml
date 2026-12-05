@@ -1,6 +1,6 @@
 # Trimmed fixture, modeled on futureproof-data's domain/manifest.yaml
 # `pipeline.zones` shape (a real field project — see
-# docs/technical-audit-2026-07-02.md, H5.2). The real manifest has many more
+# the 2026-07-02 technical review, H5.2). The real manifest has many more
 # steps per zone; this fixture keeps 2 silver steps (to exercise multi-step
 # aggregation), 1 gold step, and 1 mcp entry (class-based, not a callable
 # transform step — must be skipped by the zone registry, parsed by serve.py

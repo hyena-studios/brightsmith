@@ -363,7 +363,7 @@ def test_validate_only_runs_real_dq(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# H2 — SKIPPED misclassification (docs/technical-audit-2026-07-02.md).
+# H2 — SKIPPED misclassification (the 2026-07-02 technical review).
 #
 # `_execute_zone_module` used to raise bare `ValueError` for "no module
 # registered", and `run_pipeline` caught `ValueError` to detect that case —
