@@ -302,10 +302,24 @@ class TestColumnAndLimitPushdown:
         with pytest.raises(FileNotFoundError):
             read_with_duckdb(table, limit=0)
 
-    def test_limit_reads_shared_position_delete_once(self, iceberg_env, tmp_path, monkeypatch):
+    @pytest.mark.parametrize(
+        ("limit", "expected", "expected_files", "scope"),
+        [
+            (0, [], 0, "missing"),
+            (0, [], 0, "shared"),
+            (1, ["COMP_B"], 1, "first"),
+            (1, ["COMP_B"], 1, "shared"),
+            (1, ["COMP_B"], 2, "empty-first"),
+            (4, ["COMP_B", "COMP_B", "COMP_C"], 3, "shared"),
+        ],
+    )
+    def test_limit_reads_shared_position_delete_once(
+        self, iceberg_env, tmp_path, monkeypatch, limit, expected, expected_files, scope,
+    ):
         table = iceberg_env["table"]
         tasks = list(table.scan().plan_files())
         assert len(tasks) == 3
+        tasks.sort(key=lambda task: task.file.record_count, reverse=scope != "empty-first")
         delete_path = tmp_path / "position-deletes.parquet"
         pq.write_table(
             pa.table({"file_path": [task.file.file_path for task in tasks], "pos": [0, 0, 0]}),
@@ -321,9 +335,20 @@ class TestColumnAndLimitPushdown:
         }
         # PyIceberg 0.7 binds the fields in the constructor.
         delete_file = DataFile.from_args(**delete_args) if hasattr(DataFile, "from_args") else DataFile(**delete_args)
-        for task in tasks:
+        for task in tasks[:1] if scope == "first" else tasks:
             task.delete_files.add(delete_file)
         monkeypatch.setattr(DataScan, "plan_files", lambda scan: iter(tasks))
+
+        opened = set()
+
+        class TrackingFileSystem(LocalFileSystem):
+            def open(self, path, mode="rb", **kwargs):
+                if path.endswith(".parquet") and path != str(delete_path):
+                    opened.add(path)
+                return super().open(path, mode, **kwargs)
+
+        filesystem = PyFileSystem(FSSpecHandler(TrackingFileSystem()))
+        monkeypatch.setattr(table.io, "fs_by_scheme", lambda *_: filesystem)
 
         delete_reads = []
         original_read_deletes = iceberg_arrow._read_deletes
@@ -333,9 +358,17 @@ class TestColumnAndLimitPushdown:
             return original_read_deletes(io, data_file)
 
         monkeypatch.setattr(iceberg_arrow, "_read_deletes", track_delete)
-        rows = read_with_duckdb(table, columns=["company_id"], limit=4)
+        if scope == "missing":
+            delete_path.unlink()
+            with pytest.raises(FileNotFoundError):
+                read_with_duckdb(table, limit=limit)
+            assert not opened
+            return
 
-        assert sorted(row["company_id"] for row in rows) == ["COMP_B", "COMP_B", "COMP_C"]
+        rows = read_with_duckdb(table, columns=["company_id"], limit=limit)
+
+        assert sorted(row["company_id"] for row in rows) == expected
+        assert len(opened) == expected_files
         assert delete_reads == [str(delete_path)]
 
     def test_limit_none_returns_all_rows(self, iceberg_env):

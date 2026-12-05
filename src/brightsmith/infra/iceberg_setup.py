@@ -10,11 +10,13 @@ import datetime
 import logging
 import os
 import sqlite3
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
 import duckdb
 import pyarrow as pa
+from pyarrow.fs import FSSpecHandler, PyFileSystem
 from pyiceberg.catalog import Catalog
 from pyiceberg.catalog.sql import SqlCatalog
 from pyiceberg.exceptions import (
@@ -23,6 +25,7 @@ from pyiceberg.exceptions import (
     NoSuchTableError,
     TableAlreadyExistsError,
 )
+from pyiceberg.io import pyarrow as iceberg_arrow
 from pyiceberg.io.pyarrow import schema_to_pyarrow
 from pyiceberg.schema import Schema
 from pyiceberg.table import DataScan, FileScanTask, Table
@@ -477,44 +480,51 @@ def records_to_arrow(table: Table, records: list[dict], strict: bool = True) -> 
     return pa.table(columns, schema=arrow_schema)
 
 
-class _PlannedScan(DataScan):
-    """Run PyIceberg's Arrow conversion over already planned file tasks."""
+def _sequential_scan_batches(
+    scan: DataScan, tasks: tuple[FileScanTask, ...], limit: int, projection: Schema,
+) -> Iterable[pa.RecordBatch]:
+    # PyIceberg 0.8+ separates the shared delete index from its serial
+    # batch reader. Use those two steps directly to avoid the eager executor
+    # in to_table (and in to_record_batches on newer releases).
+    arrow_scan_type = getattr(iceberg_arrow, "ArrowScan", None)
+    if arrow_scan_type is not None:
+        reader = arrow_scan_type(scan.table_metadata, scan.io, projection, scan.row_filter, scan.case_sensitive)
+        # 0.8 takes a filesystem here, and later versions take FileIO.
+        deletes = iceberg_arrow._read_all_delete_files(getattr(reader, "_fs", scan.io), tasks)
+        return reader._record_batches_from_scan_tasks_and_deletes(tasks, deletes) if limit > 0 else ()
 
-    def __init__(self, scan: DataScan, tasks: tuple[FileScanTask, ...], limit: int) -> None:
-        super().__init__(
-            scan.table_metadata,
-            scan.io,
-            row_filter=scan.row_filter,
-            selected_fields=scan.selected_fields,
-            case_sensitive=scan.case_sensitive,
-            snapshot_id=scan.snapshot_id,
-            options=scan.options,
-            limit=limit,
+    # On 0.7, project_batches already reads serially. Its limit is applied
+    # per task, so leave it unset and stop consuming at our global row cap.
+    if limit > 0:
+        return iceberg_arrow.project_batches(  # type: ignore[attr-defined]
+            tasks, scan.table_metadata, scan.io, scan.row_filter, projection, scan.case_sensitive,
         )
-        self._tasks = tasks
 
-    def plan_files(self) -> tuple[FileScanTask, ...]:
-        return self._tasks
+    # The 0.7 generator opens a data file on its first advance. Load only
+    # deletes for an empty preview, using the same filesystem as project_batches.
+    if any(task.delete_files for task in tasks):
+        scheme, netloc, _ = iceberg_arrow.PyArrowFileIO.parse_location(scan.table_metadata.location)
+        if isinstance(scan.io, iceberg_arrow.PyArrowFileIO):
+            filesystem = scan.io.fs_by_scheme(scheme, netloc)
+        else:
+            from pyiceberg.io.fsspec import FsspecFileIO
+
+            if not isinstance(scan.io, FsspecFileIO):
+                raise ValueError(f"Expected PyArrowFileIO or FsspecFileIO, got: {scan.io}")
+            filesystem = PyFileSystem(FSSpecHandler(scan.io.get_fs(scheme)))
+        iceberg_arrow._read_all_delete_files(filesystem, tasks)  # type: ignore[arg-type]
+    return ()
 
 
 def _scan_limited_arrow(scan: DataScan, limit: int, projection: Schema) -> pa.Table:
     tasks = tuple(scan.plan_files())
-    if limit <= 0:
-        return schema_to_pyarrow(projection, include_field_ids=False).empty_table()
-    if any(task.delete_files for task in tasks):
-        # Keep delete-bearing tasks in one scan so shared position deletes
-        # are read once and applied to all affected files.
-        return _PlannedScan(scan, tasks, limit).to_arrow()
-
     chunks = []
     remaining = limit
-    # PyIceberg may dispatch all planned data reads to its executor, even
-    # with a row limit. Give it one task at a time to bound data-file I/O.
-    for task in tasks:
-        chunk = _PlannedScan(scan, (task,), remaining).to_arrow()
-        if chunk.num_rows:
-            chunks.append(chunk)
-            remaining -= chunk.num_rows
+    for batch in _sequential_scan_batches(scan, tasks, limit, projection):
+        if batch.num_rows:
+            batch = batch.slice(0, remaining)
+            chunks.append(pa.Table.from_batches([batch]))
+            remaining -= batch.num_rows
             if remaining == 0:
                 break
     if chunks:
@@ -536,9 +546,8 @@ def read_with_duckdb(
         columns: Optional projection applied by PyIceberg before reading
             data files. By default, reads every column.
         limit: Optional row cap. A limited scan plans against the snapshot's
-            metadata. Scans without delete files stop opening data files once
-            they have enough rows. Scans with deletes use PyIceberg's shared
-            delete processing. By default, reads every row.
+            metadata, loads any shared position deletes, and stops opening
+            data files once it has enough rows. By default, reads every row.
     """
     scan_kwargs: dict[str, Any] = {}
     if snapshot_id is not None:
