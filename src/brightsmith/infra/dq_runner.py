@@ -659,7 +659,42 @@ def run_rules(
 
     _write_governance_results(run_result, sql_rules)
 
+    # A real run is what activates a rule; a shadow (chaos) run reads corrupted
+    # copies and proves nothing about the rule on real data.
+    if not shadow:
+        run_result["activated"] = _activate_executed_rules(results, run_id)
+
     return run_result
+
+
+def _activate_executed_rules(results: list[dict], run_id: str) -> list[str]:
+    """Move APPROVED rules that executed against real data to ACTIVE.
+
+    The lifecycle is PROPOSED -> APPROVED -> ACTIVE, with ACTIVE set on the
+    first successful execution. Nothing set it, so rules stayed APPROVED
+    forever. "Successful" means the rule ran (no error), not that it passed:
+    a rule that finds a real data problem is working. Proposed rules that ran
+    only because REQUIRE_HUMAN_APPROVAL is off stay PROPOSED on disk; skipping
+    approval in one run never records one.
+    """
+    executed = {r["rule_id"] for r in results if not r.get("error")}
+    if not executed:
+        return []
+    activated: list[str] = []
+    now = datetime.now(UTC).isoformat()
+    for path in sorted(_cfg("DQ_RULES_DIR").glob("*.json")):
+        data = _load_rules_file(path)
+        changed = False
+        for rule in data.get("rules", []):
+            if rule.get("rule_id") in executed and str(rule.get("status", "")).lower() == "approved":
+                rule["status"] = "active"
+                rule["activated_at"] = now
+                rule["activated_by_run"] = run_id
+                activated.append(rule["rule_id"])
+                changed = True
+        if changed:
+            _save_rules_file(path, data)
+    return activated
 
 
 def _write_governance_results(run_result: dict, rules: list[dict]) -> None:
@@ -966,6 +1001,8 @@ def main() -> None:
         print(f"\nRun {result['run_id']} complete:")
         print(f"  Total: {result['rules_total']} | Passed: {result['rules_passed']} | Failed: {result['rules_failed']}")
         print(f"  P0 gate: {'PASS' if result['p0_passed'] else 'FAIL'}")
+        if result.get("activated"):
+            print(f"  Activated (approved -> active): {', '.join(result['activated'])}")
         if not result["p0_passed"]:
             print("\n  P0 FAILURES (blocking):")
             for r in result["results"]:

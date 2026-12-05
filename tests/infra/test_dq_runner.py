@@ -799,6 +799,60 @@ class TestRuleLifecycleGate:
         assert result["rules_total"] == 1
         assert "NOSTATUS-1" in [r["rule_id"] for r in result["results"]]
 
+    # --- APPROVED -> ACTIVE ---------------------------------------------------
+
+    def _set_rule(self, env, **fields):
+        data = json.loads(env["rules_path"].read_text())
+        data["rules"][0].update(fields)
+        env["rules_path"].write_text(json.dumps(data, indent=2))
+
+    def _run(self, env, **kwargs):
+        with patch("brightsmith.infra.dq_runner.DQ_RULES_DIR", env["rules_dir"]), \
+             patch("brightsmith.infra.dq_runner.DQ_RESULTS_DIR", env["results_dir"]):
+            return run_rules(spec="lifecycle-test", catalog=env["catalog"], **kwargs)
+
+    def _status(self, env):
+        return json.loads(env["rules_path"].read_text())["rules"][0].get("status")
+
+    @pytest.mark.parametrize("threshold", ["result >= 0", "result < 0"], ids=["passes", "fails"])
+    def test_approved_rule_becomes_active_after_a_real_run(self, lifecycle_env, threshold):
+        """ACTIVE is set on the first execution against real data. Nothing set
+        it, so rules stayed APPROVED forever. A rule that runs and finds a
+        problem is working, so failing still activates it."""
+        self._set_rule(lifecycle_env, status="approved", threshold=threshold)
+        result = self._run(lifecycle_env)
+        assert result["activated"] == ["NOSTATUS-1"]
+        rule = json.loads(lifecycle_env["rules_path"].read_text())["rules"][0]
+        assert rule["status"] == "active"
+        assert rule["activated_by_run"] == result["run_id"]
+
+    def test_errored_rule_stays_approved(self, lifecycle_env):
+        self._set_rule(lifecycle_env, status="approved", sql="SELECT COUNT(*) FROM silver.no_such_table")
+        assert self._run(lifecycle_env)["activated"] == []
+        assert self._status(lifecycle_env) == "approved"
+
+    def test_shadow_run_does_not_activate(self, lifecycle_env):
+        from pyiceberg.schema import Schema
+        from pyiceberg.types import NestedField, StringType
+
+        from brightsmith.infra.iceberg_setup import append_data, get_or_create_table
+
+        schema = Schema(NestedField(1, "id", StringType(), required=True))
+        shadow = get_or_create_table(lifecycle_env["catalog"], "shadow_silver", "lifecycle_facts", schema)
+        append_data(shadow, [{"id": "A"}])
+        self._set_rule(lifecycle_env, status="approved")
+        result = self._run(lifecycle_env, shadow=True)
+        assert result["rules_total"] == 1 and not result["results"][0]["error"]
+        assert "activated" not in result
+        assert self._status(lifecycle_env) == "approved"
+
+    def test_auto_advanced_proposed_rule_is_not_activated(self, lifecycle_env, monkeypatch):
+        import brightsmith.config as cfg
+        monkeypatch.setattr(cfg, "REQUIRE_HUMAN_APPROVAL", False)
+        self._set_rule(lifecycle_env, status="proposed")
+        assert self._run(lifecycle_env)["activated"] == []
+        assert self._status(lifecycle_env) == "proposed"
+
 
 # ---------------------------------------------------------------------------
 # Integration: validate_after_write
