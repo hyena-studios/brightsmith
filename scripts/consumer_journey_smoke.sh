@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Consumer-journey smoke test (W2 — docs/technical-audit-2026-07-02.md,
+# Consumer-journey smoke test (W2 — the 2026-07-02 technical review,
 # Theme 1 / task 2.1: "the framework's own tests still never play the user").
 #
 # Proves the documented consumer journey (README "Quick Start > Option 2:

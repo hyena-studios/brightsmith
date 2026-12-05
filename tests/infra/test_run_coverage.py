@@ -1,5 +1,5 @@
 """In-process coverage tests for run.py's manifest parsing, orchestration,
-readiness, history, and CLI surfaces (W1 — docs/technical-audit-2026-07-02.md,
+readiness, history, and CLI surfaces (W1 — the 2026-07-02 technical review,
 finding H3, which named run.py at 44% alongside pipeline_gate.py's 25%).
 
 tests/infra/test_pipeline_runner.py already characterizes DQ-gate and H2

@@ -4,7 +4,7 @@
 **Zone:** Infrastructure (cross-cutting) + MCP
 **Primary Agent:** Claude Code (implementer), @staff-engineer (final review)
 **Created:** 2026-07-03
-**Source:** OSI assessment in session following `docs/technical-audit-2026-07-03.md`; OSI v1.0 spec (https://github.com/open-semantic-interchange/OSI, Apache-2, released 2026-01-27)
+**Source:** OSI assessment in session following the 2026-07-03 technical review; OSI v1.0 spec (https://github.com/open-semantic-interchange/OSI, Apache-2, released 2026-01-27)
 **Related Specs:** `data-contracts.md`, `governance-database-only.md`, `ai-ready-mcp-server.md`
 
 ---

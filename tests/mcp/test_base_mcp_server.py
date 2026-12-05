@@ -407,7 +407,7 @@ class TestQueryIcebergSecurity:
 
 class TestQueryIcebergRealTable:
     """C1 — query_iceberg must be able to read real Iceberg tables while
-    staying read-only (docs/technical-audit-2026-07-02.md, sketch A).
+    staying read-only (the 2026-07-02 technical review, sketch A).
     """
 
     @staticmethod
@@ -571,7 +571,7 @@ class TestValidateReadOnlySql:
 
 # ---------------------------------------------------------------------------
 # W3c/d — predicate pushdown (query_iceberg_simple) and cached view
-# registrations (query_iceberg), docs/technical-audit-2026-07-02.md M1/M6.
+# registrations (query_iceberg), the 2026-07-02 technical review M1/M6.
 # ---------------------------------------------------------------------------
 
 

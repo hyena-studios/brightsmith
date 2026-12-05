@@ -56,7 +56,7 @@ jobs:
     # it into a scratch venv OUTSIDE the checkout, scaffolds a project via
     # `brightsmith.setup init`, runs the headless pipeline against a fixture
     # domain pack, and queries the result through BaseMCPServer. It is the
-    # structural fix for docs/technical-audit-2026-07-02.md Theme 1: the
+    # structural fix for the 2026-07-02 technical review Theme 1: the
     # framework's tests never played the consumer, so consumer-seam defects
     # (C1, H1, H2, H4, H5) survived undetected. Blocking, no continue-on-error.
     steps:

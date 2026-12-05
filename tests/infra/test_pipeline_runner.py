@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from brightsmith.run import (
+    EXIT_CONFIG_ERROR,
     EXIT_DQ_FAILURE,
     EXIT_SUCCESS,
     EXIT_TRANSFORM_ERROR,
@@ -262,33 +263,81 @@ def test_all_passing_rules_exit_success(tmp_path):
     assert "DQ:   1 passed" in proc.stdout, proc.stdout
 
 
-def test_legacy_alias_namespace_rule_not_matched_to_zone(tmp_path):
-    """A rule declared against the legacy `raw.` namespace no longer runs for bronze.
+def _seed_table(tmp_path: Path, namespace: str) -> None:
+    """Seed a populated <namespace>.seed_facts table in the project catalog."""
+    from pyiceberg.schema import Schema
+    from pyiceberg.types import NestedField, StringType
 
-    The alias layer is gone: `raw.seed_facts` is not associated with the
-    bronze zone, so `--zone bronze` never selects this rule. Its P0 would fail
-    if executed (val='a' matches one row, threshold result=0), so a SUCCESS
-    exit with the rule absent from output proves it was not matched — the
-    caller must migrate the rule to `bronze.seed_facts`.
-    """
-    _seed_bronze_warehouse(tmp_path)
-    _write_noop_manifest(tmp_path)
-    _write_rules(
-        tmp_path,
-        [{
-            "rule_id": "RAW-FAIL",
-            "priority": "P0",
-            "status": "active",
-            "category": "completeness",
-            "sql": "SELECT COUNT(*) FROM raw.seed_facts WHERE val = 'a'",
-            "threshold": "result = 0",
-        }],
-        tables=["raw.seed_facts"],
+    from brightsmith.infra.iceberg_setup import append_data, get_catalog, get_or_create_table
+
+    catalog = get_catalog(tmp_path / "data" / "bronze" / "iceberg_warehouse", tmp_path / "data" / "catalog" / "catalog.db")
+    schema = Schema(
+        NestedField(1, "record_id", StringType(), required=False),
+        NestedField(2, "val", StringType(), required=False),
+    )
+    append_data(get_or_create_table(catalog, namespace, "seed_facts", schema), [{"record_id": "r1", "val": "a"}])
+
+
+def _write_zone_manifest(tmp_path: Path, zone: str, target_table: str) -> None:
+    """Nested manifest shape (futureproof-data's) with one noop step targeting `target_table`."""
+    (tmp_path / "noop_transform.py").write_text("def main():\n    return {'rows_promoted': 0}\n")
+    (tmp_path / "domain").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "domain" / "manifest.yaml").write_text(
+        "name: test\n"
+        "version: '0.1'\n"
+        "pipeline:\n"
+        "  zones:\n"
+        f"    {zone}:\n"
+        "      - name: step\n"
+        "        module: noop_transform\n"
+        "        function: main\n"
+        f"        target_table: {target_table}\n"
     )
 
-    proc = _run_runner(tmp_path, "--zone", "bronze")
+
+_FAILING_P0 = {
+    "rule_id": "CONS-FAIL",
+    "priority": "P0",
+    "status": "active",
+    "category": "completeness",
+    "sql": "SELECT COUNT(*) FROM consumable.seed_facts WHERE val = 'a'",
+    "threshold": "result = 0",
+}
+
+
+def test_p0_on_non_medallion_namespace_fails_its_zone(tmp_path):
+    """2026-09-08 audit, P0: a failing P0 on `consumable.*` passed every zone
+    because only bronze/silver/gold/mcp counted as namespaces. The manifest
+    puts consumable in gold, so the gold gate must run the rule and fail."""
+    _seed_table(tmp_path, "consumable")
+    _write_zone_manifest(tmp_path, "gold", "consumable.seed_facts")
+    _write_rules(tmp_path, [_FAILING_P0], tables=["consumable.seed_facts"])
+
+    proc = _run_runner(tmp_path, "--zone", "gold")
+    assert proc.returncode == EXIT_DQ_FAILURE, proc.stdout + proc.stderr
+    assert "CONS-FAIL" in proc.stdout, proc.stdout
+
+
+def test_rule_in_no_zone_is_reported_not_dropped(tmp_path):
+    """A rule whose namespace no zone claims cannot be run by any gate; the
+    run says so by name instead of passing silently."""
+    _seed_table(tmp_path, "consumable")
+    _write_noop_manifest(tmp_path)
+    _write_rules(tmp_path, [_FAILING_P0], tables=["consumable.seed_facts"])
+
+    proc = _run_runner(tmp_path, "--zone", "bronze", "--output", "json")
     assert proc.returncode == EXIT_SUCCESS, proc.stdout + proc.stderr
-    assert "RAW-FAIL" not in proc.stdout, proc.stdout
+    assert json.loads(proc.stdout)["unassigned_rules"] == ["CONS-FAIL"]
+
+
+def test_namespace_in_two_zones_is_a_config_error(tmp_path):
+    """A step in gold targeting `silver.x` would run silver's rules in gold's gate."""
+    _seed_table(tmp_path, "silver")
+    _write_zone_manifest(tmp_path, "gold", "silver.seed_facts")
+
+    proc = _run_runner(tmp_path, "--zone", "gold")
+    assert proc.returncode == EXIT_CONFIG_ERROR, proc.stdout + proc.stderr
+    assert "Namespace 'silver'" in proc.stderr
 
 
 def test_validate_only_runs_real_dq(tmp_path):
@@ -314,7 +363,7 @@ def test_validate_only_runs_real_dq(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# H2 — SKIPPED misclassification (docs/technical-audit-2026-07-02.md).
+# H2 — SKIPPED misclassification (the 2026-07-02 technical review).
 #
 # `_execute_zone_module` used to raise bare `ValueError` for "no module
 # registered", and `run_pipeline` caught `ValueError` to detect that case —

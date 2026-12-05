@@ -1,5 +1,5 @@
 """Stub BaseIngestor for the wheel-install consumer-journey smoke test
-(W2 — docs/technical-audit-2026-07-02.md).
+(W2 — the 2026-07-02 technical review).
 
 Deliberately has no network dependency: ``fetch`` returns inline data so the
 smoke test only exercises the framework's own code (BaseIngestor -> Iceberg

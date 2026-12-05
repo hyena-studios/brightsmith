@@ -23,9 +23,13 @@ import json
 import logging
 import sys
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+
+from brightsmith.infra.zones import ZONE_ORDER as _ZONE_ORDER
+from brightsmith.infra.zones import ZoneNamespaceConflictError, namespace_zones, zone_namespaces
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +79,7 @@ class PipelineManifestShapeError(Exception):
 # Zone ordering
 # ---------------------------------------------------------------------------
 
-ZONE_ORDER = ["bronze", "silver", "gold", "mcp"]
+ZONE_ORDER = list(_ZONE_ORDER)
 
 
 def previous_zone(zone: str) -> str | None:
@@ -130,6 +134,8 @@ class PipelineResult:
     zones: dict[str, ZoneResult] = field(default_factory=dict)
     golden_datasets: GoldenResult = field(default_factory=GoldenResult)
     exit_code: int = EXIT_SUCCESS
+    # Rules whose tables belong to no zone: no zone gate runs them.
+    unassigned_rules: list[str] = field(default_factory=list)
 
     def add_zone_result(self, zone: str, result: ZoneResult) -> None:
         self.zones[zone] = result
@@ -196,6 +202,7 @@ class PipelineResult:
                 "pass_rate": self.golden_datasets.pass_rate,
                 "error": self.golden_datasets.error,
             },
+            "unassigned_rules": self.unassigned_rules,
         }
 
 
@@ -439,12 +446,12 @@ def _preflight_relocation(zones: list[str]) -> None:
     if not Path(CATALOG_PATH).exists():
         return  # fresh project — nothing baked in yet
 
+
     catalog = get_catalog(WAREHOUSE_PATH, CATALOG_PATH)
     namespaces = {ns[0] for ns in catalog.list_namespaces()}
-    for zone in zones:
-        if zone not in namespaces:
-            continue
-        for ident in catalog.list_tables(zone):
+    wanted = set().union(*(zone_namespaces(z) for z in zones)) & namespaces
+    for ns in sorted(wanted):
+        for ident in catalog.list_tables(ns):
             try:
                 catalog.load_table(ident)
             except WarehouseRelocationError:
@@ -476,6 +483,16 @@ def run_pipeline(
         zones = [z for z in ZONE_ORDER if z in _ZONE_REGISTRY]
 
     if not zones and not validate_only:
+        result.status = "CONFIG_ERROR"
+        result.exit_code = EXIT_CONFIG_ERROR
+        result.finalize()
+        return result
+
+    # A namespace claimed by two zones would run its rules in the wrong gate.
+    try:
+        namespace_zones()
+    except ZoneNamespaceConflictError as exc:
+        print(str(exc), file=sys.stderr)
         result.status = "CONFIG_ERROR"
         result.exit_code = EXIT_CONFIG_ERROR
         result.finalize()
@@ -576,6 +593,8 @@ def run_pipeline(
         zr.status = "SUCCESS"
         result.add_zone_result(zone, zr)
 
+    result.unassigned_rules = _unassigned_rules()
+
     # 5. Golden dataset verification. A crash here (malformed golden file,
     #    non-numeric value) used to escape as a traceback with no run record;
     #    it is now a GOLDEN_FAILURE like a mismatch.
@@ -619,13 +638,14 @@ def _run_dq_for_zone(zone: str) -> tuple[bool, int, int, list[str]]:
     """
     from brightsmith.infra.dq_runner import load_rules, run_rules
 
-    zone_rules = [r for r in load_rules() if _rule_matches_zone(r, zone)]
+    namespaces = zone_namespaces(zone)
+    zone_rules = [r for r in load_rules() if _rule_matches_zone(r, zone, namespaces)]
     if not zone_rules:
         return (True, 0, 0, [])
 
     priorities = {r["rule_id"]: str(r.get("priority", "P3")).upper() for r in zone_rules}
 
-    result = run_rules(rule_filter=lambda r: _rule_matches_zone(r, zone))
+    result = run_rules(rule_filter=lambda r: _rule_matches_zone(r, zone, namespaces))
 
     passed = 0
     failed = 0
@@ -642,24 +662,38 @@ def _run_dq_for_zone(zone: str) -> tuple[bool, int, int, list[str]]:
     return (len(p0_failures) == 0, passed, failed, p0_failures)
 
 
-def _rule_matches_zone(rule: dict, zone: str) -> bool:
+def _rule_matches_zone(rule: dict, zone: str, namespaces: Collection[str] | None = None) -> bool:
     """Check if a DQ rule applies to a zone.
 
-    Matches on the physical medallion namespace (bronze/silver/gold/mcp),
-    considering both the rule's declared ``tables`` and the table references
-    parsed from its SQL.
+    A rule belongs to the zone when a table it declares in ``tables`` or
+    references in its SQL lives in one of the zone's namespaces. Those come
+    from the manifest (:func:`brightsmith.infra.zones.zone_namespaces`), so
+    ``consumable.*`` tables are gold when the manifest puts them there.
     """
-    from brightsmith.infra.dq_runner import _extract_table_refs
+    from brightsmith.infra.dq_runner import _declared_namespaces, _extract_table_refs
 
-    namespaces: set[str] = set()
-    for table in rule.get("tables", []):
-        if isinstance(table, str) and "." in table:
-            namespaces.add(table.split(".", 1)[0])
+    if namespaces is None:
+        namespaces = zone_namespaces(zone)
+    if _declared_namespaces([rule]) & set(namespaces):
+        return True
     sql = rule.get("sql")
-    if isinstance(sql, str):
-        for ns, _tbl in _extract_table_refs(sql):
-            namespaces.add(ns)
-    return any(ns == zone for ns in namespaces)
+    return isinstance(sql, str) and bool(_extract_table_refs(sql, namespaces))
+
+
+def _unassigned_rules() -> list[str]:
+    """Rule ids whose tables belong to no zone, so no zone gate ever runs them."""
+    from brightsmith.infra.dq_runner import _declared_namespaces, _extract_table_refs, load_rules
+
+    known = set(namespace_zones())
+    unassigned = []
+    for rule in load_rules():
+        if "sql" not in rule:
+            continue
+        declared = _declared_namespaces([rule])
+        if declared & known or _extract_table_refs(rule["sql"], known):
+            continue
+        unassigned.append(rule["rule_id"])
+    return unassigned
 
 
 def _check_contracts_for_zone(zone: str) -> bool:
@@ -688,13 +722,15 @@ def _check_contracts_for_zone(zone: str) -> bool:
     return True
 
 
-def _contract_matches_zone(contract: dict, zone: str) -> bool:
-    """Check if a contract's table belongs to a medallion zone."""
+def _contract_matches_zone(contract: dict, zone: str, namespaces: Collection[str] | None = None) -> bool:
+    """Check if a contract's table lives in one of the zone's namespaces."""
+
     table = contract.get("table", "")
     if not isinstance(table, str) or "." not in table:
         return False
-    ns = table.split(".", 1)[0]
-    return ns == zone
+    if namespaces is None:
+        namespaces = zone_namespaces(zone)
+    return table.split(".", 1)[0] in namespaces
 
 
 def _verify_contracts_for_zone(zone: str) -> tuple[int, int]:
@@ -912,6 +948,13 @@ def _print_summary(result: PipelineResult) -> None:
         print(f"\n  Golden datasets: {gr.passed}/{gr.checked} ({gr.pass_rate:.0f}%)")
     if gr.error:
         print(f"\n  Golden datasets: verification failed: {gr.error}")
+    if result.unassigned_rules:
+        print(
+            f"\n  Warning: {len(result.unassigned_rules)} DQ rule(s) reference tables in no "
+            f"pipeline zone and were not run: {', '.join(result.unassigned_rules)}. "
+            f"Declare their namespace in domain/manifest.yaml (a source namespace or a "
+            f"step target_table)."
+        )
 
 
 def _cmd_headless_ready() -> None:

@@ -3,7 +3,7 @@
 **Status:** COMPLETE (2026-10-24 — WP-0.1 through WP-0.9 and the code half of WP-0.10 implemented; @governance-reviewer and @staff-engineer both APPROVED on re-review after 6 blocking findings were fixed. Merged to `main` and tagged `v0.5.0` on 2026-10-24.)
 **Zone:** Infrastructure (cross-cutting)
 **Created:** 2026-10-24
-**Source:** `docs/technical-audit-2026-09-08.md` §10 Phase 0 (items 1–10), with evidence in §2, §3, §6, §7
+**Source:** `docs/ROADMAP.md` items 1–10 (from the 2026-09-08 technical review)
 **Related Specs:** `audit-remediation-open-source-readiness.md`, `idempotent-promote-pattern.md`, `lineage-maturity.md`
 
 ---
