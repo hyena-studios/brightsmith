@@ -24,41 +24,66 @@ from brightsmith.infra.chaos_monkey.safety import SafetyGate, SafetyViolation
 
 
 class TestSafetyGate:
+    @pytest.fixture(autouse=True)
+    def _isolate_env_vars(self, monkeypatch):
+        # Neither variable may leak in from the developer's shell.
+        monkeypatch.delenv("BRIGHTSMITH_ENV", raising=False)
+        monkeypatch.delenv("GRIST_ENV", raising=False)
+
     def test_all_conditions_met(self, monkeypatch):
         monkeypatch.setenv("CHAOS_MONKEY_ENABLED", "true")
-        monkeypatch.setenv("GRIST_ENV", "dev")
+        monkeypatch.setenv("BRIGHTSMITH_ENV", "dev")
         SafetyGate.check("shadow_base")  # should not raise
+
+    def test_documented_command_passes(self, monkeypatch):
+        # agents/chaos-monkey.md documents CHAOS_MONKEY_ENABLED=True BRIGHTSMITH_ENV=dev.
+        monkeypatch.setenv("CHAOS_MONKEY_ENABLED", "True")
+        monkeypatch.setenv("BRIGHTSMITH_ENV", "dev")
+        assert SafetyGate.is_safe("shadow_gold") is True
 
     def test_missing_enabled_flag(self, monkeypatch):
         monkeypatch.delenv("CHAOS_MONKEY_ENABLED", raising=False)
-        monkeypatch.setenv("GRIST_ENV", "dev")
+        monkeypatch.setenv("BRIGHTSMITH_ENV", "dev")
         with pytest.raises(SafetyViolation, match="CHAOS_MONKEY_ENABLED"):
             SafetyGate.check("shadow_base")
 
     def test_wrong_env(self, monkeypatch):
         monkeypatch.setenv("CHAOS_MONKEY_ENABLED", "true")
-        monkeypatch.setenv("GRIST_ENV", "prod")
-        with pytest.raises(SafetyViolation, match="GRIST_ENV"):
+        monkeypatch.setenv("BRIGHTSMITH_ENV", "prod")
+        with pytest.raises(SafetyViolation, match="BRIGHTSMITH_ENV"):
+            SafetyGate.check("shadow_base")
+
+    def test_deprecated_grist_env_still_accepted_with_warning(self, monkeypatch):
+        monkeypatch.setenv("CHAOS_MONKEY_ENABLED", "true")
+        monkeypatch.setenv("GRIST_ENV", "dev")
+        with pytest.warns(DeprecationWarning, match="GRIST_ENV"):
+            SafetyGate.check("shadow_base")
+
+    def test_brightsmith_env_wins_over_grist_env(self, monkeypatch):
+        # A stale GRIST_ENV=dev must not unlock injection when BRIGHTSMITH_ENV says prod.
+        monkeypatch.setenv("CHAOS_MONKEY_ENABLED", "true")
+        monkeypatch.setenv("BRIGHTSMITH_ENV", "prod")
+        monkeypatch.setenv("GRIST_ENV", "dev")
+        with pytest.raises(SafetyViolation, match="BRIGHTSMITH_ENV"):
             SafetyGate.check("shadow_base")
 
     def test_non_shadow_namespace(self, monkeypatch):
         monkeypatch.setenv("CHAOS_MONKEY_ENABLED", "true")
-        monkeypatch.setenv("GRIST_ENV", "dev")
+        monkeypatch.setenv("BRIGHTSMITH_ENV", "dev")
         with pytest.raises(SafetyViolation, match="does not start with"):
             SafetyGate.check("silver")
 
     def test_multiple_failures(self, monkeypatch):
         monkeypatch.delenv("CHAOS_MONKEY_ENABLED", raising=False)
-        monkeypatch.delenv("GRIST_ENV", raising=False)
         with pytest.raises(SafetyViolation) as exc:
             SafetyGate.check("silver")
         assert "CHAOS_MONKEY_ENABLED" in str(exc.value)
-        assert "GRIST_ENV" in str(exc.value)
+        assert "BRIGHTSMITH_ENV" in str(exc.value)
         assert "does not start with" in str(exc.value)
 
     def test_is_safe_returns_bool(self, monkeypatch):
         monkeypatch.setenv("CHAOS_MONKEY_ENABLED", "true")
-        monkeypatch.setenv("GRIST_ENV", "dev")
+        monkeypatch.setenv("BRIGHTSMITH_ENV", "dev")
         assert SafetyGate.is_safe("shadow_raw") is True
         assert SafetyGate.is_safe("bronze") is False
 

@@ -5,7 +5,7 @@ to stress-test DQ rule coverage. Works against any zone (bronze, silver,
 gold) by introspecting PyIceberg schemas and mapping column types
 to appropriate corruption strategies.
 
-Safety: Three-layer kill switch — CHAOS_MONKEY_ENABLED + GRIST_ENV=dev
+Safety: Three-layer kill switch — CHAOS_MONKEY_ENABLED + BRIGHTSMITH_ENV=dev
 + shadow namespace validation. See safety.py.
 """
 

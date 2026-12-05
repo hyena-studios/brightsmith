@@ -9,6 +9,10 @@ Brightsmith uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The chaos monkey's safety gate reads `BRIGHTSMITH_ENV`, as its docs say.** It still read the pre-rename `GRIST_ENV`, so the documented command (`CHAOS_MONKEY_ENABLED=True BRIGHTSMITH_ENV=dev`) was refused. `GRIST_ENV` is still honoured with a `DeprecationWarning` when `BRIGHTSMITH_ENV` is unset, like the other `GRIST_*` variables; `BRIGHTSMITH_ENV` wins when both are set.
+
 ### Zone namespaces come from the manifest (2026-09-08 audit, Phase 1 item 13)
 
 Spec: `docs/specs/consumer-audit-item13-zone-namespaces.md`.
