@@ -59,8 +59,8 @@ Model artifacts are stored in `governance/models/` as `[spec-name]-conceptual.md
 If `governance/domain-context.md` contains a "Canonical Concept Map" section with status CONFIRMED or PROPOSED:
 
 1. @primary-agent generates concept mapping config files in `domain/concept-mappings/` from the domain context's concept map
-2. @primary-agent creates a `base.concept_map` table using `ConceptNormalizer` that maps raw classification codes to canonical business concepts
-3. The concept map table becomes a dimension that joins to the silver zone fact table (e.g., `base.financial_facts` or equivalent)
+2. @primary-agent creates a `silver.concept_map` table using `ConceptNormalizer` that maps raw classification codes to canonical business concepts
+3. The concept map table becomes a dimension that joins to the silver zone fact table (e.g., `silver.financial_facts` or equivalent)
 4. @dq-rule-writer writes coverage rules: what % of raw codes map to a canonical concept? (P1 rule, threshold from EDA)
 5. Unmapped codes are preserved in the base table (no data loss) but flagged
 

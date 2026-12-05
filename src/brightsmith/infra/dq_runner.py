@@ -15,10 +15,12 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import logging
 import re
 import sys
+import threading
 import time
 import uuid
 from collections.abc import Callable, Collection, Iterable
@@ -67,7 +69,10 @@ def load_rules(spec: str | None = None) -> list[dict]:
     """
     rules = []
     for path in sorted(_cfg("DQ_RULES_DIR").glob("*.json")):
-        data = json.loads(path.read_text())
+        try:
+            data = json.loads(path.read_text())
+        except json.JSONDecodeError as exc:
+            raise DQRuleFileError(f"{path}: not valid JSON ({exc}). Fix the file; no rule in it can run.") from exc
         file_spec = data.get("spec", path.stem)
         if spec and file_spec != spec:
             continue
@@ -203,11 +208,15 @@ def evaluate_threshold(raw_result: Any, threshold_expr: str) -> tuple[bool, str]
 # ---------------------------------------------------------------------------
 
 # Matches namespace.table references in SQL (e.g., bronze.financial_facts,
-# consumable.revenue_2024). A match only counts as a table reference when its
+# gold.revenue_2024). A match only counts as a table reference when its
 # namespace is one the caller supplies (the catalog's namespaces plus those the
 # rule declares), which keeps alias.column references like r.cik out. Table
 # names may contain digits (audit finding M4/T6a).
-_TABLE_REF_RE = re.compile(r"\b([a-z][a-z0-9_]*)\.([a-z][a-z0-9_]*)\b")
+class DQRuleFileError(ValueError):
+    """A DQ rule file that cannot be read, so none of its rules can run."""
+
+
+_TABLE_REF_RE = re.compile(r"\b([a-z][a-z0-9_]*)\.([a-z][a-z0-9_]*)\b", re.IGNORECASE)
 
 # A single-quoted SQL string literal, where a doubled '' escapes an inner quote.
 # Used to isolate literal text so table-ref detection/rewriting never touches a
@@ -234,28 +243,94 @@ def _split_sql_literals(sql: str) -> list[tuple[str, bool]]:
     return parts
 
 
-def _extract_table_refs(sql: str, namespaces: Collection[str]) -> list[tuple[str, str]]:
-    """Extract (namespace, table) pairs from SQL text.
+def _walk_base_tables(node: Any, out: list[tuple[str, str]]) -> None:
+    if isinstance(node, dict):
+        if node.get("type") == "BASE_TABLE" and node.get("schema_name"):
+            ref = (str(node["schema_name"]).lower(), str(node.get("table_name", "")))
+            if ref not in out:
+                out.append(ref)
+        for value in node.values():
+            _walk_base_tables(value, out)
+    elif isinstance(node, list):
+        for value in node:
+            _walk_base_tables(value, out)
 
-    Only references whose namespace is in ``namespaces`` count. There is no
-    built-in list: callers pass the namespaces that actually exist (see
-    :func:`_known_tables`), so a project whose tables live in
-    ``consumable.*`` is matched like one using ``gold.*`` (2026-09-08 audit,
-    Phase 1 item 13). Tokens inside string literals are never table refs.
+
+# One in-memory connection serves every parse: opening a connection per call
+# cost ~10 ms, and a run parses each rule several times. DuckDB connections are
+# not safe for concurrent use, hence the lock; results are cached by SQL text.
+_PARSER_LOCK = threading.Lock()
+_PARSER_CON: duckdb.DuckDBPyConnection | None = None
+
+
+@functools.lru_cache(maxsize=8192)
+def _parsed_table_refs_cached(sql: str) -> tuple[tuple[str, str], ...] | None:
+    global _PARSER_CON
+    with _PARSER_LOCK:
+        if _PARSER_CON is None:
+            _PARSER_CON = duckdb.connect()
+        row = _PARSER_CON.execute("SELECT json_serialize_sql(?)", [sql]).fetchone()
+    tree = json.loads(row[0]) if row else {}
+    if not isinstance(tree, dict) or tree.get("error"):
+        return None
+    out: list[tuple[str, str]] = []
+    _walk_base_tables(tree, out)
+    return tuple(out)
+
+
+def _parsed_table_refs(sql: str) -> list[tuple[str, str]] | None:
+    """Every schema-qualified table the SQL reads, from DuckDB's own parser.
+
+    Returns None when the parser cannot serialize the SQL (a syntax error, or
+    valid SQL the serializer does not support, such as PIVOT). The parser only
+    reports tables in table position, so a subquery or CTE named like a
+    namespace (``) silver`` then ``silver.cnt``) is never mistaken for a table,
+    and string literals are never read. Namespaces are lower-cased, as DuckDB
+    resolves them.
     """
-    refs = []
-    seen = set()
+    refs = _parsed_table_refs_cached(sql)
+    return None if refs is None else list(refs)
+
+
+def _could_hold_tables(ns: str) -> bool:
+    from brightsmith.infra.zones import GOVERNANCE_NAMESPACES, SHADOW_PREFIX, ZONE_NAMESPACES
+
+    return (
+        ns in ZONE_NAMESPACES
+        or ns in GOVERNANCE_NAMESPACES
+        or ns.removeprefix(SHADOW_PREFIX) in ZONE_NAMESPACES
+    )
+
+
+def _regex_table_refs(sql: str) -> list[tuple[str, str]]:
+    """Fallback for SQL the parser cannot serialize.
+
+    The regex cannot tell ``alias.column`` from ``namespace.table``, so it
+    reports only namespaces that can hold pipeline tables: enough to put the
+    rule in its zone's gate, where it runs (and errors, if the SQL is broken).
+    A non-zone table in such SQL is not refused here; the rule then reads no
+    zone table and is listed as unassigned.
+    """
+    refs: list[tuple[str, str]] = []
     for segment, is_literal in _split_sql_literals(sql):
         if is_literal:
             continue
         for ns, tbl in _TABLE_REF_RE.findall(segment):
-            if ns not in namespaces:
-                continue
-            key = (ns, tbl)
-            if key not in seen:
-                seen.add(key)
-                refs.append(key)
+            ref = (ns.lower(), tbl)
+            if _could_hold_tables(ref[0]) and ref not in refs:
+                refs.append(ref)
     return refs
+
+
+def sql_table_refs(sql: str) -> list[tuple[str, str]]:
+    """(namespace, table) pairs the SQL reads, in first-seen order."""
+    parsed = _parsed_table_refs(sql)
+    return parsed if parsed is not None else _regex_table_refs(sql)
+
+
+def _extract_table_refs(sql: str, namespaces: Collection[str]) -> list[tuple[str, str]]:
+    """The tables the SQL reads whose namespace is in ``namespaces``."""
+    return [ref for ref in sql_table_refs(sql) if ref[0] in namespaces]
 
 
 def _declared_tables(rules: Iterable[dict]) -> set[tuple[str, str]]:
@@ -284,7 +359,8 @@ def _known_tables(catalog, rules: Iterable[dict]) -> set[tuple[str, str]]:
     being read as a table (2026-09-08 audit, item 13 verification).
     """
     tables = _declared_tables(rules)
-    for (ns,) in catalog.list_namespaces():
+    for ns_ident in catalog.list_namespaces():
+        ns = ".".join(ns_ident)
         for ident in catalog.list_tables(ns):
             tables.add((ns.removeprefix("shadow_"), ident[-1]))
     return tables
@@ -305,7 +381,9 @@ def _rewrite_sql(sql: str, table_refs: list[tuple[str, str]]) -> str:
     wanted = {(ns, tbl) for ns, tbl in table_refs}
 
     def _sub(m: re.Match) -> str:
-        ns, tbl = m.group(1), m.group(2)
+        # Namespaces resolve case-insensitively (``BRONZE.x`` is bronze.x), and
+        # views are registered under the lower-cased name.
+        ns, tbl = m.group(1).lower(), m.group(2)
         return f"{ns}_{tbl}" if (ns, tbl) in wanted else m.group(0)
 
     out = []

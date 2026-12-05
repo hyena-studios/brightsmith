@@ -810,13 +810,13 @@ class TestQueryAllowlistAcrossWarehouses:
         monkeypatch.setattr(cfg, "GOVERNANCE_WAREHOUSE", tmp_path / "gov_wh")
         catalog_path = tmp_path / "catalog.db"
         self._table(get_catalog(tmp_path / "data_wh", catalog_path), "gold", "facts", [{"v": "data"}])
-        self._table(get_catalog(tmp_path / "gov_wh", catalog_path), "governance", "notes", [{"v": "gov"}])
+        self._table(get_catalog(tmp_path / "gov_wh", catalog_path), "governance_product", "notes", [{"v": "gov"}])
         return ConcreteServer(warehouse_path=tmp_path / "data_wh", catalog_path=catalog_path)
 
     def test_tables_in_a_second_warehouse_are_queryable(self, tmp_path, monkeypatch):
         server = self._two_warehouse_server(tmp_path, monkeypatch)
         assert server.query_iceberg("SELECT v FROM gold_facts") == [{"v": "data"}]
-        assert server.query_iceberg("SELECT v FROM governance_notes") == [{"v": "gov"}]
+        assert server.query_iceberg("SELECT v FROM governance_product_notes") == [{"v": "gov"}]
 
     def test_sibling_files_outside_table_roots_stay_blocked(self, tmp_path, monkeypatch):
         server = self._two_warehouse_server(tmp_path, monkeypatch)
@@ -832,7 +832,7 @@ class TestQueryAllowlistAcrossWarehouses:
         real_load = server.catalog.load_table
 
         def load(identifier, *a, **k):
-            if identifier == "governance.notes":
+            if identifier == "governance_product.notes":
                 raise NoSuchTableError(identifier)
             return real_load(identifier, *a, **k)
 
@@ -861,3 +861,65 @@ class TestQueryAllowlistAcrossWarehouses:
         result = server.query_iceberg(f"SELECT * FROM read_csv('{tmp_path / 'secrets.csv'}')")
         assert len(result) == 1 and "error" in result[0], result
         assert server.query_iceberg("SELECT v FROM gold_facts") == [{"v": "data"}]
+
+
+class TestServedNamespaces:
+    """AI clients see gold tables and governance tables, never bronze or silver."""
+
+    def _server(self, tmp_path):
+        from pyiceberg.schema import Schema
+        from pyiceberg.types import NestedField, StringType
+
+        from brightsmith.infra.iceberg_setup import append_data, get_catalog, get_or_create_table
+
+        catalog_path = tmp_path / "catalog.db"
+        catalog = get_catalog(tmp_path / "wh", catalog_path)
+        schema = Schema(NestedField(1, "v", StringType(), required=False))
+        for ns in ("bronze", "silver", "gold", "governance_product"):
+            append_data(get_or_create_table(catalog, ns, "t", schema), [{"v": ns}])
+        return ConcreteServer(warehouse_path=tmp_path / "wh", catalog_path=catalog_path)
+
+    def test_list_tables_shows_only_gold_and_governance(self, tmp_path):
+        tables = self._server(tmp_path)._handle_list_tables({})["tables"]
+        assert sorted(t["full_name"] for t in tables) == ["gold.t", "governance_product.t"]
+
+    def test_sql_reaches_gold_and_governance(self, tmp_path):
+        server = self._server(tmp_path)
+        assert server.query_iceberg("SELECT v FROM gold_t") == [{"v": "gold"}]
+        assert server.query_iceberg("SELECT v FROM governance_product_t") == [{"v": "governance_product"}]
+
+    @pytest.mark.parametrize("ns", ["bronze", "silver"])
+    def test_sql_cannot_reach_bronze_or_silver(self, tmp_path, ns):
+        result = self._server(tmp_path).query_iceberg(f"SELECT v FROM {ns}_t")
+        assert len(result) == 1 and "does not exist" in result[0]["error"], result
+
+    @pytest.mark.parametrize("ns", ["bronze", "silver"])
+    def test_simple_query_refuses_bronze_and_silver(self, tmp_path, ns):
+        result = self._server(tmp_path).query_iceberg_simple(f"{ns}.t")
+        assert result == [{"error": f"Cannot query {ns}.t: only gold tables and governance tables "
+                                    "(gold, governance_enterprise, governance_product) are served through MCP"}]
+
+    @pytest.mark.parametrize("ns", ["bronze", "silver"])
+    def test_file_functions_cannot_reach_bronze_or_silver(self, tmp_path, ns):
+        """The warehouse root used to be an allowed directory, so a client could
+        read bronze by path even though no view was registered for it."""
+        import glob as pyglob
+
+        server = self._server(tmp_path)
+        warehouse = (tmp_path / "wh").resolve()
+        metadata = sorted(pyglob.glob(str(warehouse / ns / "**" / "*.metadata.json"), recursive=True))
+        assert metadata, "fixture should have written the table"
+        attempts = [
+            f"SELECT v FROM iceberg_scan('{metadata[-1]}')",
+            f"SELECT v FROM read_parquet('{warehouse}/**/*.parquet')",
+            f"SELECT v FROM read_parquet('{warehouse}/{ns}/**/*.parquet')",
+            f"SELECT * FROM glob('{warehouse}/{ns}/**')",
+        ]
+        for sql in attempts:
+            rows = server.query_iceberg(sql)
+            assert all("error" in r for r in rows) or rows == [], (sql, rows)
+            assert not any(r.get("v") == ns for r in rows), (sql, rows)
+
+    def test_gold_still_readable_by_view_after_narrowing(self, tmp_path):
+        server = self._server(tmp_path)
+        assert server.query_iceberg("SELECT v FROM gold_t") == [{"v": "gold"}]

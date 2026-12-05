@@ -58,6 +58,15 @@ def _clear_zone_registry():
 
 
 @pytest.fixture
+def registered_zones():
+    """A project that registers a step for every zone. Tests that mock zone
+    execution need this: with nothing registered, run_pipeline stops early as
+    CONFIG_ERROR (an empty project must not look healthy)."""
+    for zone in ("bronze", "silver", "gold", "mcp"):
+        run_mod._ZONE_REGISTRY[zone] = [_ZoneStep(module="dummy")]
+
+
+@pytest.fixture
 def restore_config():
     import brightsmith.config as cfg
 
@@ -192,27 +201,51 @@ def test_load_zone_registry_noop_when_already_registered():
         m.assert_not_called()
 
 
-def test_load_zone_registry_no_manifest_leaves_registry_empty():
-    with patch("brightsmith.domain_loader.load_manifest", side_effect=FileNotFoundError):
+@pytest.fixture
+def manifest_present(tmp_path):
+    """A manifest path that exists, so the registry goes on to load it."""
+    path = tmp_path / "manifest.yaml"
+    path.write_text("name: t\n")
+    with patch("brightsmith.domain_loader._default_manifest_path", return_value=path):
+        yield path
+
+
+def test_load_zone_registry_no_manifest_leaves_registry_empty(tmp_path):
+    with (
+        patch("brightsmith.domain_loader._default_manifest_path", return_value=tmp_path / "absent.yaml"),
+        patch("brightsmith.domain_loader.load_manifest") as load,
+    ):
         run_mod._load_zone_registry()
+    load.assert_not_called()
     assert run_mod._ZONE_REGISTRY == {}
 
 
-def test_load_zone_registry_no_pipeline_section_leaves_registry_empty():
+def test_load_zone_registry_missing_source_file_propagates(manifest_present):
+    """A source YAML the manifest names but that is missing used to be caught
+    as "no manifest", so the run reported no pipeline and --validate-only
+    exited 0."""
+    with (
+        patch("brightsmith.domain_loader.load_manifest", side_effect=FileNotFoundError("gone.yaml")),
+        pytest.raises(FileNotFoundError, match="gone.yaml"),
+    ):
+        run_mod._load_zone_registry()
+
+
+def test_load_zone_registry_no_pipeline_section_leaves_registry_empty(manifest_present):
     manifest = type("M", (), {"pipeline": None})()
     with patch("brightsmith.domain_loader.load_manifest", return_value=manifest):
         run_mod._load_zone_registry()
     assert run_mod._ZONE_REGISTRY == {}
 
 
-def test_load_zone_registry_pipeline_not_a_mapping_raises():
+def test_load_zone_registry_pipeline_not_a_mapping_raises(manifest_present):
     manifest = type("M", (), {"pipeline": ["not", "a", "dict"]})()
     with patch("brightsmith.domain_loader.load_manifest", return_value=manifest):
         with pytest.raises(PipelineManifestShapeError, match="must be a mapping"):
             run_mod._load_zone_registry()
 
 
-def test_load_zone_registry_unrecognized_shape_raises():
+def test_load_zone_registry_unrecognized_shape_raises(manifest_present):
     """A pipeline dict whose values are a mix of dict/non-dict, with no
     'zones' key, matches neither the flat nor nested shape."""
     manifest = type("M", (), {"pipeline": {"bronze": "a string, not a step dict"}})()
@@ -221,14 +254,14 @@ def test_load_zone_registry_unrecognized_shape_raises():
             run_mod._load_zone_registry()
 
 
-def test_load_zone_registry_dispatches_nested_shape():
+def test_load_zone_registry_dispatches_nested_shape(manifest_present):
     manifest = type("M", (), {"pipeline": {"zones": {"bronze": [{"module": "pkg.b"}]}}})()
     with patch("brightsmith.domain_loader.load_manifest", return_value=manifest):
         run_mod._load_zone_registry()
     assert run_mod._ZONE_REGISTRY["bronze"][0].module == "pkg.b"
 
 
-def test_load_zone_registry_dispatches_flat_shape():
+def test_load_zone_registry_dispatches_flat_shape(manifest_present):
     manifest = type("M", (), {"pipeline": {"bronze": {"module": "pkg.b", "function": "main"}}})()
     with patch("brightsmith.domain_loader.load_manifest", return_value=manifest):
         run_mod._load_zone_registry()
@@ -338,6 +371,7 @@ def test_run_pipeline_no_zones_and_not_validate_only_is_config_error():
     assert result.exit_code == EXIT_CONFIG_ERROR
 
 
+@pytest.mark.usefixtures("registered_zones")
 def test_run_pipeline_relocation_error_yields_config_error(capsys):
     from brightsmith.infra.iceberg_setup import WarehouseRelocationError
 
@@ -351,6 +385,7 @@ def test_run_pipeline_relocation_error_yields_config_error(capsys):
     assert "moved!" in capsys.readouterr().err
 
 
+@pytest.mark.usefixtures("registered_zones")
 def test_run_pipeline_source_contract_failure_fails_zone_before_execution():
     with (
         patch("brightsmith.run._load_zone_registry"),
@@ -364,6 +399,7 @@ def test_run_pipeline_source_contract_failure_fails_zone_before_execution():
     exec_mock.assert_not_called()
 
 
+@pytest.mark.usefixtures("registered_zones")
 def test_run_pipeline_dq_execution_exception_yields_failed_zone():
     with (
         patch("brightsmith.run._load_zone_registry"),
@@ -377,6 +413,7 @@ def test_run_pipeline_dq_execution_exception_yields_failed_zone():
     assert "dq engine down" in result.zones["bronze"].error
 
 
+@pytest.mark.usefixtures("registered_zones")
 def test_run_pipeline_contract_violation_after_success_is_a_warning():
     with (
         patch("brightsmith.run._load_zone_registry"),
@@ -412,6 +449,7 @@ def _run_with_golden(golden):
         return run_pipeline(zones=["bronze"])
 
 
+@pytest.mark.usefixtures("registered_zones")
 def test_golden_mismatch_fails_the_run():
     """Measured by the 2026-09-08 audit: golden 0/10 MATCH with green zones
     exited 0, while the README said mismatches block completion."""
@@ -420,6 +458,7 @@ def test_golden_mismatch_fails_the_run():
     assert result.exit_code == run_mod.EXIT_GOLDEN_FAILURE == 5
 
 
+@pytest.mark.usefixtures("registered_zones")
 def test_golden_verification_crash_is_a_recorded_failure_not_a_traceback():
     result = _run_with_golden(ValueError("could not convert string to float: 'Low'"))
     assert result.status == "GOLDEN_FAILURE"
@@ -429,6 +468,7 @@ def test_golden_verification_crash_is_a_recorded_failure_not_a_traceback():
     assert result.completed_at  # finalize ran, so a run record can be written
 
 
+@pytest.mark.usefixtures("registered_zones")
 def test_golden_all_match_stays_success():
     result = _run_with_golden(GoldenResult(checked=3, passed=3, failed=0, pass_rate=100.0))
     assert (result.status, result.exit_code) == ("SUCCESS", run_mod.EXIT_SUCCESS)
@@ -442,6 +482,7 @@ def test_golden_failure_outranks_contract_warning():
     assert result.exit_code == run_mod.EXIT_GOLDEN_FAILURE
 
 
+@pytest.mark.usefixtures("registered_zones")
 def test_run_pipeline_dq_p0_failure_fails_zone_and_stops():
     with (
         patch("brightsmith.run._load_zone_registry"),
