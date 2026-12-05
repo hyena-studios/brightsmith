@@ -15,7 +15,7 @@ Brightsmith uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- Limited Iceberg reads stop opening data files once they have enough rows. Reads of common scalar columns convert straight from Arrow to Python dictionaries.
+- Limited Iceberg scans without delete files stop opening data files once they have enough rows. Reads of common scalar columns convert straight from Arrow to Python dictionaries.
 - **An empty project no longer looks healthy.** With no zones registered (no `domain/manifest.yaml`, or no `pipeline:` steps), `python -m brightsmith.run` printed `Status: CONFIG_ERROR` with no reason, and `--zone bronze` reported `SUCCESS` (exit 0) having run nothing. Both now exit 4 and name the file to fix, on stderr, in the summary, and as `error` in `--output json`. A project that registers some zones still skips an unregistered one with a warning, as before.
 - **`setup init` writes a valid `pyproject.toml`.** The template's pytest `addopts` used `\'`, which is not a TOML escape, so `uv sync` failed on every freshly scaffolded project.
 - **The SessionStart hook checks the project's own `.venv`.** It checked whatever `python3` was first on PATH, so in a uv project it reported brightsmith missing when `uv run` had it, and tried to pip-install the plugin into the system Python. In a project with a `pyproject.toml` it now checks `.venv`, never installs into it, and names `uv sync` or `uv add` when something is missing.

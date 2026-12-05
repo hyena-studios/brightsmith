@@ -477,10 +477,10 @@ def records_to_arrow(table: Table, records: list[dict], strict: bool = True) -> 
     return pa.table(columns, schema=arrow_schema)
 
 
-class _SingleFileScan(DataScan):
-    """Run PyIceberg's own Arrow conversion for one planned file and its deletes."""
+class _PlannedScan(DataScan):
+    """Run PyIceberg's Arrow conversion over already planned file tasks."""
 
-    def __init__(self, scan: DataScan, task: FileScanTask, limit: int) -> None:
+    def __init__(self, scan: DataScan, tasks: tuple[FileScanTask, ...], limit: int) -> None:
         super().__init__(
             scan.table_metadata,
             scan.io,
@@ -491,25 +491,32 @@ class _SingleFileScan(DataScan):
             options=scan.options,
             limit=limit,
         )
-        self._task = task
+        self._tasks = tasks
 
     def plan_files(self) -> tuple[FileScanTask, ...]:
-        return (self._task,)
+        return self._tasks
 
 
 def _scan_limited_arrow(scan: DataScan, limit: int, projection: Schema) -> pa.Table:
+    tasks = tuple(scan.plan_files())
+    if limit <= 0:
+        return schema_to_pyarrow(projection, include_field_ids=False).empty_table()
+    if any(task.delete_files for task in tasks):
+        # Keep delete-bearing tasks in one scan so shared position deletes
+        # are read once and applied to all affected files.
+        return _PlannedScan(scan, tasks, limit).to_arrow()
+
     chunks = []
     remaining = limit
-    if remaining > 0:
-        # PyIceberg may dispatch all planned data reads to its executor, even
-        # with a row limit. Give it one task at a time so the cap bounds I/O.
-        for task in scan.plan_files():
-            chunk = _SingleFileScan(scan, task, remaining).to_arrow()
-            if chunk.num_rows:
-                chunks.append(chunk)
-                remaining -= chunk.num_rows
-                if remaining == 0:
-                    break
+    # PyIceberg may dispatch all planned data reads to its executor, even
+    # with a row limit. Give it one task at a time to bound data-file I/O.
+    for task in tasks:
+        chunk = _PlannedScan(scan, (task,), remaining).to_arrow()
+        if chunk.num_rows:
+            chunks.append(chunk)
+            remaining -= chunk.num_rows
+            if remaining == 0:
+                break
     if chunks:
         return pa.concat_tables(chunks, promote_options="permissive")
     return schema_to_pyarrow(projection, include_field_ids=False).empty_table()
@@ -529,8 +536,9 @@ def read_with_duckdb(
         columns: Optional projection applied by PyIceberg before reading
             data files. By default, reads every column.
         limit: Optional row cap. A limited scan plans against the snapshot's
-            metadata, then reads data files in order until it has enough rows.
-            By default, reads every row.
+            metadata. Scans without delete files stop opening data files once
+            they have enough rows. Scans with deletes use PyIceberg's shared
+            delete processing. By default, reads every row.
     """
     scan_kwargs: dict[str, Any] = {}
     if snapshot_id is not None:
@@ -545,9 +553,9 @@ def read_with_duckdb(
     arrow_table = scan.to_arrow() if limit is None else _scan_limited_arrow(scan, limit, projection)
 
     # Arrow produces the same Python values for these scalar fields. Keep the
-    # DuckDB conversion for types such as maps and timezone-aware timestamps
-    # whose Python representation differs.
-    arrow_scalar_types = (BooleanType, DateType, DecimalType, DoubleType, FloatType, IntegerType, LongType, StringType)
+    # DuckDB conversion for fields whose Python representation differs,
+    # including dates outside the range of datetime.date.
+    arrow_scalar_types = (BooleanType, DecimalType, DoubleType, FloatType, IntegerType, LongType, StringType)
     if projection.fields and all(isinstance(field.field_type, arrow_scalar_types) for field in projection.fields):
         return arrow_table.to_pylist()
 

@@ -7,10 +7,15 @@ on local file storage with zero external infrastructure.
 from __future__ import annotations
 
 import datetime
+from pathlib import Path
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from pyiceberg.io.pyarrow import PyArrowFile
+from pyiceberg.manifest import DataFile, DataFileContent, FileFormat
 from pyiceberg.schema import Schema
+from pyiceberg.table import DataScan
 from pyiceberg.types import DateType, DoubleType, NestedField, StringType
 
 from brightsmith.infra.iceberg_setup import (
@@ -272,6 +277,63 @@ class TestColumnAndLimitPushdown:
         assert all(isinstance(row["filed_date"], datetime.date) for row in rows)
         if snapshot:
             assert all(row["company_id"] != "COMP_D" for row in rows)
+
+    @pytest.mark.parametrize("limit", [1, None])
+    def test_read_preserves_duckdb_date_outside_python_range(self, iceberg_env, limit):
+        table = get_or_create_table(
+            iceberg_env["catalog"], "test_db", "dates",
+            Schema(NestedField(1, "filed_date", DateType(), required=False)),
+        )
+        with table.transaction() as transaction:
+            transaction.set_properties({"write.metadata.metrics.default": "counts"})
+        table.append(pa.table({"filed_date": pa.array([2932897], type=pa.date32())}))
+
+        assert read_with_duckdb(table, limit=limit) == [{"filed_date": "10000-01-01"}]
+
+    def test_zero_limit_still_plans_snapshot_metadata(self, iceberg_env):
+        table = iceberg_env["table"]
+        manifest_list = table.current_snapshot().manifest_list
+        Path(manifest_list.removeprefix("file://")).unlink()
+
+        with pytest.raises(FileNotFoundError):
+            read_with_duckdb(table, limit=0)
+
+    def test_limit_reads_shared_position_delete_once(self, iceberg_env, tmp_path, monkeypatch):
+        table = iceberg_env["table"]
+        tasks = list(table.scan().plan_files())
+        assert len(tasks) == 3
+        delete_path = tmp_path / "position-deletes.parquet"
+        pq.write_table(
+            pa.table({"file_path": [task.file.file_path for task in tasks], "pos": [0, 0, 0]}),
+            delete_path,
+        )
+        delete_args = {
+            "content": DataFileContent.POSITION_DELETES,
+            "file_path": str(delete_path),
+            "file_format": FileFormat.PARQUET,
+            "partition": tasks[0].file.partition,
+            "record_count": 3,
+            "file_size_in_bytes": delete_path.stat().st_size,
+        }
+        # PyIceberg 0.7 binds the fields in the constructor.
+        delete_file = DataFile.from_args(**delete_args) if hasattr(DataFile, "from_args") else DataFile(**delete_args)
+        for task in tasks:
+            task.delete_files.add(delete_file)
+        monkeypatch.setattr(DataScan, "plan_files", lambda scan: iter(tasks))
+
+        delete_opens = []
+        original_open = PyArrowFile.open
+
+        def track_delete(file, *args, **kwargs):
+            if file.location == str(delete_path):
+                delete_opens.append(file.location)
+            return original_open(file, *args, **kwargs)
+
+        monkeypatch.setattr(PyArrowFile, "open", track_delete)
+        rows = read_with_duckdb(table, columns=["company_id"], limit=4)
+
+        assert sorted(row["company_id"] for row in rows) == ["COMP_B", "COMP_B", "COMP_C"]
+        assert len(delete_opens) == 1
 
     def test_limit_none_returns_all_rows(self, iceberg_env):
         assert len(read_with_duckdb(iceberg_env["table"], limit=None)) == 6
