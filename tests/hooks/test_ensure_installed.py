@@ -170,3 +170,58 @@ def test_no_venv_falls_back_to_pip_even_with_uv_on_path(tmp_path, stub_bin):
     assert result.returncode == 0
     assert "python3 -m pip install -e" in result.stdout
     assert "uv should not have been invoked" not in result.stderr
+
+
+# --- uv-managed projects (CLAUDE_PROJECT_DIR with a pyproject.toml) ---------
+
+_STUB_PYTHON_MUST_NOT_INSTALL = """#!/bin/bash
+if [ "$1" = "-c" ]; then exit 1; fi
+echo "system python must not be used to install" >&2
+exit 1
+"""
+
+
+def _project(tmp_path: Path, *, declared: bool, venv: bool, importable: bool) -> Path:
+    project = tmp_path / "project"
+    project.mkdir()
+    deps = '"brightsmith @ git+https://github.com/hyena-studios/brightsmith.git"' if declared else ""
+    (project / "pyproject.toml").write_text(f"[project]\nname = 'p'\ndependencies = [{deps}]\n")
+    if venv:
+        (project / ".venv" / "bin").mkdir(parents=True)
+        _write_stub(project / ".venv" / "bin" / "python", f"#!/bin/bash\nexit {0 if importable else 1}\n")
+    return project
+
+
+def _run_in_project(tmp_path, project, system_python=_STUB_PYTHON_MUST_NOT_INSTALL):
+    bin_dir = tmp_path / "sysbin"
+    bin_dir.mkdir()
+    _write_stub(bin_dir / "python3", system_python)
+    return _run_hook(tmp_path, [bin_dir], {"CLAUDE_PROJECT_DIR": str(project)})
+
+
+def test_project_venv_with_brightsmith_is_silent_even_if_system_python_lacks_it(tmp_path):
+    """The reported bug: system python3 could not import brightsmith, so the
+    hook warned and tried to install into it, though `uv run` had it."""
+    project = _project(tmp_path, declared=True, venv=True, importable=True)
+    result = _run_in_project(tmp_path, project)
+    assert result.returncode == 0
+    assert result.stdout == "" and "must not" not in result.stderr
+
+
+def test_project_declared_but_not_synced_says_uv_sync(tmp_path):
+    project = _project(tmp_path, declared=True, venv=False, importable=False)
+    result = _run_in_project(tmp_path, project)
+    assert result.returncode == 0
+    assert "Run: uv sync" in result.stdout and "must not" not in result.stderr
+
+
+def test_project_venv_missing_brightsmith_says_uv_sync(tmp_path):
+    project = _project(tmp_path, declared=True, venv=True, importable=False)
+    result = _run_in_project(tmp_path, project)
+    assert "not installed in" in result.stdout and "uv sync" in result.stdout
+
+
+def test_project_not_depending_on_brightsmith_names_uv_add(tmp_path):
+    project = _project(tmp_path, declared=False, venv=True, importable=False)
+    result = _run_in_project(tmp_path, project)
+    assert "uv add" in result.stdout and "must not" not in result.stderr

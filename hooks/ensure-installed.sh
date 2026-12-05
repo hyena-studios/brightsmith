@@ -25,6 +25,33 @@ if [ -z "$PLUGIN_ROOT" ]; then
   exit 0
 fi
 
+# A uv-managed project (the normal case: `setup init` writes a pyproject.toml
+# that depends on brightsmith) runs everything through its own .venv, so that
+# is the environment to check, not whatever python3 is first on PATH. Checking
+# the system Python here used to report brightsmith missing when `uv run` had
+# it, and then try to pip-install the plugin into the system Python. The
+# project's environment belongs to its lock file: this hook never installs
+# into it, it only names the command to run.
+PROJECT_DIR="${CLAUDE_PROJECT_DIR:-}"
+if [ -n "$PROJECT_DIR" ] && [ -f "$PROJECT_DIR/pyproject.toml" ]; then
+  VENV_PY="$PROJECT_DIR/.venv/bin/python"
+  DECLARED=0
+  grep -q "brightsmith" "$PROJECT_DIR/pyproject.toml" 2>/dev/null && DECLARED=1
+  if [ -x "$VENV_PY" ]; then
+    "$VENV_PY" -c "import brightsmith" >/dev/null 2>&1 && exit 0
+    if [ "$DECLARED" = "1" ]; then
+      echo "brightsmith is in pyproject.toml but not installed in ${PROJECT_DIR}/.venv. Run: uv sync"
+    else
+      echo "brightsmith is not a dependency of this project. Run: uv add 'brightsmith @ git+https://github.com/hyena-studios/brightsmith.git'"
+    fi
+    exit 0
+  fi
+  if [ "$DECLARED" = "1" ]; then
+    echo "brightsmith is in pyproject.toml but this project has no .venv yet. Run: uv sync"
+    exit 0
+  fi
+fi
+
 PYTHON_BIN="python3"
 command -v "$PYTHON_BIN" >/dev/null 2>&1 || PYTHON_BIN="python"
 if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
