@@ -17,10 +17,7 @@ Four systemic framework gaps enabled this:
 
 Additionally, the chaos monkey (adversarial DQ testing) is raw-zone-only, not in the standard pipeline, and lacks After-Action Reports. Insight report recommendations were never verified as implemented. The first domain project was built in the framework repo instead of a separate project.
 
-**Source reports:**
-- `~/code/sec_edgar_grist/docs/grist-framework-improvement-report.md`
-- `~/code/sec_edgar_grist/docs/comparison-grist-vs-sec-edgair.md`
-- `~/code/sec_edgar_grist/docs/data-product-quality-audit.md`
+**Source reports:** field-test reports from the SEC EDGAR pipeline this framework was extracted from (not public): a framework improvement report, a comparison against the domain-specific predecessor, and a data-product quality review.
 
 ## Success Criteria
 

@@ -42,6 +42,7 @@ import duckdb
 from pyiceberg.exceptions import NoSuchTableError
 
 from brightsmith.infra.iceberg_setup import get_catalog, list_catalog_table_locations
+from brightsmith.infra.zones import GOVERNANCE_NAMESPACES
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +56,19 @@ logger = logging.getLogger(__name__)
 # parameters. Adapted from futureproof-data's `_query_engine.py` (a field
 # rewrite of these same helpers) `_IDENT_PATTERN`.
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+# What AI clients can see: the gold data products, plus the governance tables
+# that describe them (DQ runs, lineage, contracts). Bronze and silver are
+# pipeline internals: not contracted, not served. The `mcp` zone holds the
+# server's own bookkeeping (e.g. a tool registry), not data products.
+SERVED_NAMESPACES = frozenset({"gold"}) | GOVERNANCE_NAMESPACES
+
+
+def _not_served_error(table_name: str) -> str:
+    return (
+        f"Cannot query {table_name}: only gold tables and governance tables "
+        f"({', '.join(sorted(SERVED_NAMESPACES))}) are served through MCP"
+    )
 
 # ---------------------------------------------------------------------------
 # Read-only SQL validation (WP-1.5 / S1)
@@ -425,7 +439,7 @@ class BaseMCPServer:
     # --- Tool handlers ---
 
     def _handle_query_table(self, input_dict: dict) -> dict:
-        """Query a consumable table with filters."""
+        """Query a gold table with filters."""
         table_name = input_dict["table"]
         filters = input_dict.get("filters", {})
         columns = input_dict.get("columns", [])
@@ -439,6 +453,8 @@ class BaseMCPServer:
         tables = []
         for ns_tuple in self.catalog.list_namespaces():
             ns = ns_tuple[0] if isinstance(ns_tuple, tuple) else ns_tuple
+            if ns not in SERVED_NAMESPACES:
+                continue
             try:
                 for table_id in self.catalog.list_tables(ns):
                     tbl = table_id[1] if isinstance(table_id, tuple) else table_id
@@ -652,10 +668,15 @@ class BaseMCPServer:
             # Load through PyIceberg first. A catalog can legitimately contain
             # data and governance tables under different warehouse roots, so
             # the allowlist must be derived from every verified table location
-            # rather than only from the server's primary data warehouse.
+            # rather than only from the server's primary data warehouse. Only
+            # the served tables' own directories are opened: the warehouse root
+            # also holds bronze and silver, which `iceberg_scan`, `read_parquet`
+            # or `glob` would otherwise reach by path.
             loaded_tables: list[tuple[str, str, Any]] = []
-            allowed_roots = {str(self.warehouse_path.resolve())}
+            allowed_roots: set[str] = set()
             for ns, tbl in current:
+                if ns not in SERVED_NAMESPACES:
+                    continue  # bronze/silver and anything else: never a view
                 full_id = f"{ns}.{tbl}"
                 try:
                     iceberg_table = self.catalog.load_table(full_id)
@@ -680,7 +701,7 @@ class BaseMCPServer:
             # so disabling access before registering views made every real-table
             # query fail with "Table … does not exist" (audit finding C1) — the
             # views were created but could never be scanned. Fix (sketch A):
-            # scope external access to the warehouse root via
+            # scope external access to the served tables' directories via
             # `allowed_directories`, which DuckDB honors even with
             # `enable_external_access=false`, *before* disabling access, so
             # `iceberg_scan` can still read warehouse files while everything
@@ -806,6 +827,8 @@ class BaseMCPServer:
             view_name = self._view_name_for(table_name)
         except ValueError as e:
             return [{"error": str(e)}]
+        if table_name.split(".", 1)[0] not in SERVED_NAMESPACES:
+            return [{"error": _not_served_error(table_name)}]
 
         if columns:
             for c in columns:

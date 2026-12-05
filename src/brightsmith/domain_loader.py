@@ -238,6 +238,18 @@ def _load_source_config(source_entry: dict, project_root: Path) -> SourceConfig:
 
     table_names = _resolve_table_names(data, source_config_path)
 
+    # Sources land in bronze: the namespace is the zone (roadmap item 13).
+    from brightsmith.infra.zones import check_table_namespace
+
+    if not data.get("namespace"):
+        from brightsmith.infra.zones import ZoneNamespaceError
+
+        raise ZoneNamespaceError(
+            f"Source config {source_config_path}: no 'namespace'. Sources land in bronze: add 'namespace: bronze'."
+        )
+    for table in table_names:
+        check_table_namespace(f"{data['namespace']}.{table}", f"Source config {source_config_path}", "bronze")
+
     return SourceConfig(
         name=data["name"],
         namespace=data["namespace"],
@@ -296,6 +308,10 @@ def load_manifest(manifest_path: Path | None = None) -> DomainManifest:
 
     with open(path) as f:
         data = yaml.safe_load(f)
+
+    from brightsmith.infra.zones import check_pipeline_section
+
+    check_pipeline_section(data.get("pipeline"), str(path))
 
     sources = [
         _load_source_config(entry, project_root)

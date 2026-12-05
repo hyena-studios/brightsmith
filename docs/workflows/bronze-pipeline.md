@@ -27,7 +27,7 @@ Physical-only, quick and dirty. No data modeling gates.
 
 - @domain-context MUST write `domain.name` to `manifest.yaml` after synthesizing domain knowledge (`python3 -m brightsmith.domain_loader assign-domain --name "..." --confidence "..."`). Brightforge reads this for sidebar display.
 - Domain packs extend `BaseIngestor` and implement `fetch()`, `flatten()`, and `get_schema()` — the framework handles Iceberg table management, dedup, metadata enrichment, and snapshot management
-- `BaseIngestor.ingest()` auto-emits runtime lineage events — no manual lineage creation needed for bronze zone. Base/consumable/MCP zone transformations should call `emit_start()`/`emit_complete()` from `brightsmith.infra.lineage`.
+- `BaseIngestor.ingest()` auto-emits runtime lineage events — no manual lineage creation needed for bronze zone. Silver, gold and MCP zone transformations should call `emit_start()`/`emit_complete()` from `brightsmith.infra.lineage`.
 - @lineage-tracker is a verifier, not a creator — it checks that lineage events exist with runtime metadata (snapshot IDs, row counts, DQ metrics), not static templates.
 
 ## Domain Discovery

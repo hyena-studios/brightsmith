@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+import sys
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
@@ -237,7 +238,11 @@ class BaseIngestor(ABC):
         total_skipped = sum(r.get("skipped", 0) for r in results.values())
         total_new = sum(r.get("rows", 0) for r in results.values())
         if total_skipped:
-            print(f"Dedup summary: {total_new} new facts ingested, {total_skipped} duplicates skipped")
+            # stderr, not stdout: stdout carries `brightsmith.run --output json`.
+            print(
+                f"Dedup summary: {total_new} new facts ingested, {total_skipped} duplicates skipped",
+                file=sys.stderr,
+            )
 
         # Auto-emit runtime lineage event
         self._emit_lineage(table, results, total_new, total_skipped, spec_reference, agent_id)

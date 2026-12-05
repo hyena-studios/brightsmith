@@ -1,13 +1,11 @@
-"""Stub BaseIngestor for the wheel-install consumer-journey smoke test
-(W2 — the 2026-07-02 technical review).
+"""Example bronze ingestor, written by ``python -m brightsmith.setup init --example``.
 
-Deliberately has no network dependency: ``fetch`` returns inline data so the
-smoke test only exercises the framework's own code (BaseIngestor -> Iceberg
--> BaseMCPServer), not an external API. This module is loaded by
-``brightsmith.run`` via the file-path branch of ``_import_step_module`` (the
-manifest declares it as ``src/bronze/stub_ingestor.py``, resolved against the
-scaffolded project's root) — exactly the shape a real multi-source domain
-pack uses (H5.2).
+A ``BaseIngestor`` needs two methods: ``fetch()`` gets the raw data for each
+entity, and ``flatten()`` turns it into rows. This one reads inline data so it
+runs with no network access; replace ``fetch()`` with your real source.
+
+``domain/manifest.yaml`` registers ``main()`` below as the bronze step, so
+``python -m brightsmith.run --zone bronze`` runs it.
 """
 
 from __future__ import annotations
@@ -19,10 +17,10 @@ from pyiceberg.types import DateType, NestedField, StringType, TimestamptzType
 
 from brightsmith.bronze.base_ingestor import BaseIngestor
 
-# Iceberg schema for bronze.stub_facts: the fields StubIngestor.flatten()
+# Iceberg schema for bronze.example_facts: the fields ExampleIngestor.flatten()
 # produces, plus the framework metadata BaseIngestor.ingest() always adds
 # (ingested_at, source_url, source_method, load_date).
-STUB_SCHEMA = Schema(
+EXAMPLE_SCHEMA = Schema(
     NestedField(field_id=1, name="entity_id", field_type=StringType(), required=False),
     NestedField(field_id=2, name="name", field_type=StringType(), required=False),
     NestedField(field_id=3, name="value", field_type=StringType(), required=False),
@@ -32,7 +30,7 @@ STUB_SCHEMA = Schema(
     NestedField(field_id=7, name="load_date", field_type=DateType(), required=False),
 )
 
-# Inline "raw" data keyed by entity id, matching domain/sources/stub_source.yaml's
+# Inline "raw" data keyed by entity id, matching domain/sources/example_source.yaml's
 # `entities:` block. No fetch/HTTP call involved.
 _INLINE_DATA: dict[int, list[dict]] = {
     1: [{"entity_id": "1", "name": "Entity One", "value": "10"}],
@@ -40,7 +38,7 @@ _INLINE_DATA: dict[int, list[dict]] = {
 }
 
 
-class StubIngestor(BaseIngestor):
+class ExampleIngestor(BaseIngestor):
     """Ingests a small inline dataset — no network, no filesystem fetch."""
 
     def fetch(self, entities: dict, method: str, **kwargs) -> dict[Any, Any]:
@@ -50,7 +48,7 @@ class StubIngestor(BaseIngestor):
         return [dict(row) for row in raw_data]
 
     def get_schema(self) -> Schema:
-        return STUB_SCHEMA
+        return EXAMPLE_SCHEMA
 
 
 def main() -> dict:
@@ -63,8 +61,8 @@ def main() -> dict:
     from brightsmith.domain_loader import get_source, load_manifest
 
     manifest = load_manifest()
-    source = get_source(manifest, "stub_source")
-    ingestor = StubIngestor(source, manifest)
+    source = get_source(manifest, "example_source")
+    ingestor = ExampleIngestor(source, manifest)
     results = ingestor.ingest()
 
     return {

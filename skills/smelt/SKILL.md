@@ -77,8 +77,8 @@ After the pipeline gate validates successfully, gather real stats and print a ce
 
 Raw ore refined into clean, modeled silver. Your data has structure, meaning, and trust.
 
-📊 Tables: [count base.* tables in Iceberg catalog]
-📏 Rows: [total row count across base tables]
+📊 Tables: [count silver.* tables in Iceberg catalog]
+📏 Rows: [total row count across silver tables]
 📚 Business Terms: [count terms in governance/business-glossary.json]
 🏗️ Data Models: [list conceptual/logical/physical model files created]
 🔍 DQ Rules: [count rules for this spec] across [unique dimensions] dimensions

@@ -44,7 +44,7 @@ Maintainer: [Jeff Cernauske](https://github.com/jcernauske) · Issues: [GitHub i
 - **Executes data quality rules against real data.** SQL rules with P0/P1/P2 priorities run against live Iceberg tables via DuckDB; a P0 failure stops the pipeline before the next zone. Rules follow a PROPOSED → APPROVED → ACTIVE lifecycle with a human-approval toggle.
 - **Hardens rules adversarially.** A chaos-monkey module injects type-appropriate corruptions into shadow tables across escalating cycles until the rule set catches everything it should.
 - **Writes idempotently.** Every derived row gets a deterministic SHA-256 grain ID; re-running a pipeline with the same data produces zero new rows, at every zone.
-- **Serves data to AI agents with governance attached.** The MCP zone exposes governed tables through read-only, injection-hardened SQL tools; every response carries contract version, DQ status, and lineage so the client can calibrate confidence.
+- **Serves data to AI agents with governance attached.** The MCP zone exposes gold data products and the governance tables that describe them through read-only, injection-hardened SQL tools (bronze and silver stay internal); every response carries contract version, DQ status, and lineage so the client can calibrate confidence.
 - **Fails loudly, by policy and by test.** A moved warehouse raises an error naming the exact repair command instead of returning empty results; a meta-test fails CI on any silently swallowed exception in the codebase.
 - **Tracks everything in an Iceberg-backed governance database.** Spec registry, DQ runs, agent activity, contracts, lineage events, CAB decisions — queryable like any other table.
 - **Exports an [Open Semantic Interchange](https://github.com/open-semantic-interchange/OSI) semantic model.** `python -m brightsmith.infra.osi generate` composes contracts, glossary, data models, and domain context into one OSI v1.0 YAML — datasets, relationships, metrics, and AI context consumable by any OSI-aware platform — and `... osi check` fails loudly when it drifts from the governance artifacts. The MCP server serves it as `brightsmith://semantic-model`.
@@ -94,7 +94,9 @@ Two runtimes drive the same zone code: the **Claude Code plugin** (26 agents, sp
 ### Option 1 — Claude Code plugin (agent-driven)
 
 ```bash
-/plugin install    # point at https://github.com/hyena-studios/brightsmith
+/plugin install bs --marketplace hyena-studios/brightsmith   # Claude Code 2.1.275+
+# older versions: /plugin marketplace add hyena-studios/brightsmith
+#                 /plugin install bs@brightsmith
 
 /bs:init My domain description          # scaffold a domain project
 /bs:mine bronze-ingest-my-source        # Bronze: ingest
@@ -117,13 +119,16 @@ Each zone command runs the full agent pipeline for that zone — profiling, DQ r
 
 ```bash
 pip install git+https://github.com/hyena-studios/brightsmith.git
-python -m brightsmith.setup init --name my-project
+python -m brightsmith.setup init --name my-project --example
 cd my-project
+python -m brightsmith.run                   # bronze ingest, then a gold data product
 ```
+
+`--example` writes a runnable domain pack: `domain/manifest.yaml`, one source in `domain/sources/example_source.yaml`, an ingestor in `src/bronze/example_ingestor.py` that reads inline data (no network or credentials needed), and a gold step in `src/gold/example_summary.py` that promotes it into `gold.example_summary`. Leave it off to scaffold an empty project.
 
 #### 2. Describe your data source
 
-Edit `domain/manifest.yaml` and `domain/sources/<source>.yaml`, and write an ingestor that extends `BaseIngestor` with two methods — `fetch()` (get the raw data) and `flatten()` (turn it into rows). Working examples live in [`tests/fixtures/consumer/`](tests/fixtures/consumer/) and [`domain/manifest.yaml.example`](domain/manifest.yaml.example).
+Replace the example with your own source: edit `domain/sources/`, register your steps under `pipeline:` in `domain/manifest.yaml`, and write an ingestor that extends `BaseIngestor` with two methods — `fetch()` (get the raw data) and `flatten()` (turn it into rows). [`domain/manifest.yaml.example`](domain/manifest.yaml.example) documents every manifest option, including multi-step zones.
 
 #### 3. Run
 
@@ -134,13 +139,13 @@ python -m brightsmith.run --validate-only   # DQ + contracts, no writes
 python -m brightsmith.run --headless-ready  # readiness diagnostic
 ```
 
-Exit codes distinguish DQ failures (1), transform errors (2), contract violations (3), config errors (4), and golden-dataset mismatches (5) — scheduler-friendly.
+Exit codes distinguish DQ failures (1), transform errors (2), contract violations (3), config errors (4), and golden-dataset mismatches (5) — scheduler-friendly. A config error always says what to fix; a project with no manifest exits 4 rather than reporting an empty run as a success.
 
-This exact journey — wheel install, scaffold, ingest, MCP query — runs on every push as [`scripts/consumer_journey_smoke.sh`](scripts/consumer_journey_smoke.sh), so the Quickstart is CI-verified, not aspirational.
+This exact journey — wheel install, scaffold, bronze ingest, gold promote, MCP query — runs on every push as [`scripts/consumer_journey_smoke.sh`](scripts/consumer_journey_smoke.sh), so the Quickstart is CI-verified, not aspirational.
 
 ### See the proof
 
-The repository ships a reproducible consumer journey that builds the wheel, installs it outside the checkout, scaffolds a clean project, ingests fixture data into Iceberg, and queries the result through the MCP-facing API:
+The repository ships a reproducible consumer journey that builds the wheel, installs it outside the checkout, scaffolds a project with `init --example`, runs it from bronze to gold, and queries the gold table through the MCP-facing API:
 
 ```bash
 bash scripts/consumer_journey_smoke.sh
@@ -225,6 +230,8 @@ python -m brightsmith.infra.relocate --relative   # repo-relative paths, for com
 | Glossaries | `glossaries/` | Optional standard/domain term definitions |
 
 Everything entity-specific lives here or in governance artifacts — never in Python. Adding a new entity is a config change and a re-run, not a code change; the framework treats hardcoded entity data as a governance violation.
+
+The namespace is the zone: tables live in `bronze.*`, `silver.*`, `gold.*` and `mcp.*`, and nowhere else. A source, pipeline step or DQ rule that names another namespace is refused at load with the rename to make, so no table can fall outside every quality gate.
 
 ## Project structure
 

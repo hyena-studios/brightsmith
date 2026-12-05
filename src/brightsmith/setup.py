@@ -13,12 +13,15 @@ replacement for it. ``init`` creates:
     - pyproject.toml (with a brightsmith dependency pinned to the canonical repo)
     - .gitignore
     - A copy of the framework's mandatory DQ rule templates
+    - With ``--example``: a runnable domain pack (``domain/manifest.yaml``, one
+      source, an inline-data bronze ingestor and a gold step) that
+      ``python -m brightsmith.run`` ingests into bronze and promotes to gold
 
-It does NOT generate ``CLAUDE.md``, a ``domain/manifest.yaml``, an ingestor
-skeleton, or a first spec (audit finding H4c) — those require domain
+Without ``--example`` it does NOT generate ``CLAUDE.md``, a
+``domain/manifest.yaml``, an ingestor, or a first spec: those need domain
 knowledge only the ``@setup``/``@domain-context`` agents (or a human) can
-supply. Run the ``@setup`` agent, or write ``domain/manifest.yaml`` and your
-first spec by hand, after ``init`` to get a working pipeline.
+supply. Start from ``--example``, run the ``@setup`` agent, or write
+``domain/manifest.yaml`` by hand.
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ from pathlib import Path
 # the pip-installable wheel (pyproject.toml packages only src/brightsmith).
 _TEMPLATES_DIR = Path(__file__).parent / "_templates"
 _DQ_TEMPLATES_DIR = _TEMPLATES_DIR / "dq-rule-templates"
+_EXAMPLE_DIR = _TEMPLATES_DIR / "example"
 
 
 def _scaffold_directories(root: Path, project_name: str) -> None:
@@ -156,10 +160,39 @@ def _copy_dq_templates(root: Path) -> None:
         shutil.copy2(f, dst_templates / f.name)
 
 
+def _copy_example(root: Path) -> None:
+    """Write the packaged example domain pack into the project.
+
+    Refuses to overwrite an existing ``domain/manifest.yaml`` or any file the
+    example would write: the example is a starting point, never a replacement
+    for a project's own configuration.
+    """
+    files = sorted(f for f in _EXAMPLE_DIR.rglob("*") if f.is_file() and "__pycache__" not in f.parts)
+    if not files:
+        raise FileNotFoundError(
+            f"Example domain pack not found at {_EXAMPLE_DIR}. This is a packaging "
+            f"defect in the installed brightsmith package."
+        )
+    existing = [root / f.relative_to(_EXAMPLE_DIR) for f in files]
+    existing = [p for p in existing if p.exists()]
+    if (root / "domain" / "manifest.yaml").exists() and (root / "domain" / "manifest.yaml") not in existing:
+        existing.insert(0, root / "domain" / "manifest.yaml")
+    if existing:
+        raise FileExistsError(
+            f"--example would overwrite {', '.join(str(p) for p in existing)}. "
+            "Move them aside or run it in a fresh project."
+        )
+    for f in files:
+        dst = root / f.relative_to(_EXAMPLE_DIR)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(f, dst)
+
+
 def init(
     project_name: str = "my-domain-project",
     description: str = "A Brightsmith domain project",
     output_dir: str | Path | None = None,
+    example: bool = False,
 ) -> Path:
     """Scaffold a domain project's directory structure and config files.
 
@@ -170,6 +203,7 @@ def init(
         project_name: Name for the project.
         description: Short description.
         output_dir: Where to create the project. Defaults to cwd/project_name.
+        example: Also write the runnable example domain pack.
 
     Returns:
         Path to the created project root.
@@ -181,13 +215,19 @@ def init(
     _write_pyproject(root, project_name, description)
     _write_gitignore(root)
     _copy_dq_templates(root)
+    if example:
+        _copy_example(root)
 
     print(f"Scaffolded Brightsmith domain project at: {root}")
     print("\nNext steps:")
     print(f"  cd {root}")
-    print("  uv sync")
-    print("  # Configure domain/manifest.yaml and domain/sources/")
-    print("  # Write your first spec in docs/specs/")
+    if example:
+        print("  python -m brightsmith.run   # ingest into bronze, promote to gold")
+        print("  # Then replace domain/sources/example_source.yaml, src/bronze/example_ingestor.py")
+        print("  # and src/gold/example_summary.py with your own source and data product.")
+    else:
+        print("  # Describe your source in domain/manifest.yaml and domain/sources/,")
+        print("  # or start from a runnable example: python -m brightsmith.setup init --example")
 
     return root
 
@@ -200,11 +240,16 @@ def main() -> None:
     init_p.add_argument("--name", default="my-domain-project", help="Project name")
     init_p.add_argument("--description", default="A Brightsmith domain project", help="Description")
     init_p.add_argument("--output", help="Output directory")
+    init_p.add_argument(
+        "--example",
+        action="store_true",
+        help="Also write a runnable example domain pack (one source, inline data, bronze and gold steps)",
+    )
 
     args = parser.parse_args()
 
     if args.command == "init":
-        init(project_name=args.name, description=args.description, output_dir=args.output)
+        init(project_name=args.name, description=args.description, output_dir=args.output, example=args.example)
     else:
         parser.print_help()
 
