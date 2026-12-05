@@ -7,9 +7,17 @@ on local file storage with zero external infrastructure.
 from __future__ import annotations
 
 import datetime
+from pathlib import Path
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
+from fsspec.implementations.local import LocalFileSystem
+from pyarrow.fs import FSSpecHandler, PyFileSystem
+from pyiceberg.io import pyarrow as iceberg_arrow
+from pyiceberg.manifest import DataFile, DataFileContent, FileFormat
 from pyiceberg.schema import Schema
+from pyiceberg.table import DataScan
 from pyiceberg.types import DateType, DoubleType, NestedField, StringType
 
 from brightsmith.infra.iceberg_setup import (
@@ -241,6 +249,140 @@ class TestColumnAndLimitPushdown:
     def test_limit_caps_row_count(self, iceberg_env):
         rows = read_with_duckdb(iceberg_env["table"], limit=2)
         assert len(rows) == 2
+
+    @pytest.mark.parametrize(
+        ("limit", "snapshot", "expected_rows", "expected_files"),
+        [(0, None, 0, 0), (1, None, 1, 1), (4, "snap2", 4, 2), (10, "snap2", 5, 2)],
+    )
+    def test_limit_stops_opening_parquet_files(
+        self, iceberg_env, monkeypatch, limit, snapshot, expected_rows, expected_files,
+    ):
+        table = iceberg_env["table"]
+        opened = set()
+
+        class TrackingFileSystem(LocalFileSystem):
+            def open(self, path, mode="rb", **kwargs):
+                if path.endswith(".parquet"):
+                    opened.add(path)
+                return super().open(path, mode, **kwargs)
+
+        filesystem = PyFileSystem(FSSpecHandler(TrackingFileSystem()))
+        monkeypatch.setattr(table.io, "fs_by_scheme", lambda *_: filesystem)
+        rows = read_with_duckdb(
+            table,
+            snapshot_id=iceberg_env[snapshot] if snapshot else None,
+            columns=["filed_date", "company_id"],
+            limit=limit,
+        )
+
+        assert len(rows) == expected_rows
+        assert len(opened) == expected_files
+        assert all(list(row) == ["company_id", "filed_date"] for row in rows)
+        assert all(isinstance(row["filed_date"], datetime.date) for row in rows)
+        if snapshot:
+            assert all(row["company_id"] != "COMP_D" for row in rows)
+
+    @pytest.mark.parametrize("limit", [1, None])
+    def test_read_preserves_duckdb_date_outside_python_range(self, iceberg_env, limit):
+        table = get_or_create_table(
+            iceberg_env["catalog"], "test_db", "dates",
+            Schema(NestedField(1, "filed_date", DateType(), required=False)),
+        )
+        with table.transaction() as transaction:
+            transaction.set_properties({"write.metadata.metrics.default": "counts"})
+        table.append(pa.table({"filed_date": pa.array([2932897], type=pa.date32())}))
+
+        assert read_with_duckdb(table, limit=limit) == [{"filed_date": "10000-01-01"}]
+
+    def test_zero_limit_still_plans_snapshot_metadata(self, iceberg_env):
+        table = iceberg_env["table"]
+        manifest_list = table.current_snapshot().manifest_list
+        Path(manifest_list.removeprefix("file://")).unlink()
+
+        with pytest.raises(FileNotFoundError):
+            read_with_duckdb(table, limit=0)
+
+    @pytest.mark.parametrize(
+        ("limit", "expected", "expected_files", "scope"),
+        [
+            (0, [], 0, "missing"),
+            (0, [], 0, "shared"),
+            (1, ["COMP_B"], 1, "first"),
+            (1, ["COMP_B"], 1, "shared"),
+            (1, ["COMP_B"], 2, "empty-first"),
+            (4, ["COMP_B", "COMP_B", "COMP_C"], 3, "shared"),
+        ],
+    )
+    def test_limit_reads_shared_position_delete_once(
+        self, iceberg_env, tmp_path, monkeypatch, limit, expected, expected_files, scope,
+    ):
+        table = iceberg_env["table"]
+        tasks = list(table.scan().plan_files())
+        assert len(tasks) == 3
+        tasks.sort(key=lambda task: task.file.record_count, reverse=scope != "empty-first")
+        delete_path = tmp_path / "position-deletes.parquet"
+        pq.write_table(
+            pa.table({"file_path": [task.file.file_path for task in tasks], "pos": [0, 0, 0]}),
+            delete_path,
+        )
+        delete_args = {
+            "content": DataFileContent.POSITION_DELETES,
+            "file_path": str(delete_path),
+            "file_format": FileFormat.PARQUET,
+            "partition": tasks[0].file.partition,
+            "record_count": 3,
+            "file_size_in_bytes": delete_path.stat().st_size,
+        }
+        # PyIceberg 0.7 binds the fields in the constructor.
+        delete_file = DataFile.from_args(**delete_args) if hasattr(DataFile, "from_args") else DataFile(**delete_args)
+        for task in tasks[:1] if scope == "first" else tasks:
+            task.delete_files.add(delete_file)
+        monkeypatch.setattr(DataScan, "plan_files", lambda scan: iter(tasks))
+
+        opened = set()
+
+        class TrackingFileSystem(LocalFileSystem):
+            def open(self, path, mode="rb", **kwargs):
+                if path.endswith(".parquet") and path != str(delete_path):
+                    opened.add(path)
+                return super().open(path, mode, **kwargs)
+
+        filesystem = PyFileSystem(FSSpecHandler(TrackingFileSystem()))
+        monkeypatch.setattr(table.io, "fs_by_scheme", lambda *_: filesystem)
+
+        delete_reads = []
+        original_read_deletes = iceberg_arrow._read_deletes
+
+        def track_delete(io, data_file):
+            delete_reads.append(data_file.file_path)
+            return original_read_deletes(io, data_file)
+
+        monkeypatch.setattr(iceberg_arrow, "_read_deletes", track_delete)
+        if scope == "missing":
+            delete_path.unlink()
+            with pytest.raises(FileNotFoundError):
+                read_with_duckdb(table, limit=limit)
+            assert not opened
+            return
+
+        rows = read_with_duckdb(table, columns=["company_id"], limit=limit)
+
+        assert sorted(row["company_id"] for row in rows) == expected
+        assert len(opened) == expected_files
+        assert delete_reads == [str(delete_path)]
+
+    @pytest.mark.parametrize("limit", [2**63 - 1, 2**63])
+    def test_large_limit_matches_native_scan(self, iceberg_env, limit):
+        table = iceberg_env["table"]
+        try:
+            expected = table.scan(limit=limit).to_arrow().to_pylist()
+        except OverflowError:
+            # PyIceberg 0.7 passes the limit to Arrow even when all rows fit.
+            with pytest.raises(OverflowError):
+                read_with_duckdb(table, limit=limit)
+        else:
+            assert len(expected) == 6
+            assert read_with_duckdb(table, limit=limit) == expected
 
     def test_limit_none_returns_all_rows(self, iceberg_env):
         assert len(read_with_duckdb(iceberg_env["table"], limit=None)) == 6
