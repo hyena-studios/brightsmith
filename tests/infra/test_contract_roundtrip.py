@@ -17,7 +17,7 @@ is skipped whenever ``contracts_dir`` is ``None`` (the normal call path from
 
 Audit finding: A2 (Critical) — "contract generate → contract verify yields
 'No contracts found.'"
-Spec: docs/specs/audit-remediation-open-source-readiness.md §WP-0.4
+Spec: docs/specs/open-source-readiness.md §WP-0.4
 Fix: WP-1.3 — ``save_contract`` will write the YAML file unconditionally (dual-write).
 
 Tests annotated ```` will go GREEN when WP-1.3 lands.

@@ -2,10 +2,10 @@
 # SessionStart hook: makes sure the `brightsmith` package is importable by the
 # active Python before agents start relying on it.
 #
-# Replaces the previous inline command (audit finding M8, docs/technical-
-# audit-2026-07-02.md): `pip show brightsmith > /dev/null 2>&1 || pip install
-# -e ${CLAUDE_PLUGIN_ROOT}` was silent, environment-blind (no uv/venv
-# awareness), and swallowed every install failure. This script:
+# Replaces the previous inline command (CHANGELOG 0.5.0): `pip show
+# brightsmith > /dev/null 2>&1 || pip install -e ${CLAUDE_PLUGIN_ROOT}` was
+# silent, environment-blind (no uv/venv awareness), and swallowed every
+# install failure. This script:
 #   1. checks importability directly (not `pip show`, which can be stale/wrong
 #      for an editable install or a different Python than the active one)
 #   2. prefers `uv pip install -e` when uv is on PATH AND a venv is active,
