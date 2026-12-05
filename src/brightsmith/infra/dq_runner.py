@@ -21,7 +21,7 @@ import re
 import sys
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -202,15 +202,11 @@ def evaluate_threshold(raw_result: Any, threshold_expr: str) -> tuple[bool, str]
 # SQL execution
 # ---------------------------------------------------------------------------
 
-# Known Iceberg namespaces in the project (the medallion zones).
-_KNOWN_NAMESPACES = {"bronze", "silver", "gold", "mcp"}
-
 # Matches namespace.table references in SQL (e.g., bronze.financial_facts,
-# gold.revenue_2024). Namespaces are known-lowercase words (validated against
-# _KNOWN_NAMESPACES below); table names may contain digits, so the table half
-# allows [a-z0-9_] with a leading letter (audit finding M4/T6a — the previous
-# `[a-z_]+` pattern couldn't match a table name with a digit in it at all,
-# e.g. "revenue_2024", silently leaving the view unregistered).
+# consumable.revenue_2024). A match only counts as a table reference when its
+# namespace is one the caller supplies (the catalog's namespaces plus those the
+# rule declares), which keeps alias.column references like r.cik out. Table
+# names may contain digits (audit finding M4/T6a).
 _TABLE_REF_RE = re.compile(r"\b([a-z][a-z0-9_]*)\.([a-z][a-z0-9_]*)\b")
 
 # A single-quoted SQL string literal, where a doubled '' escapes an inner quote.
@@ -238,14 +234,14 @@ def _split_sql_literals(sql: str) -> list[tuple[str, bool]]:
     return parts
 
 
-def _extract_table_refs(sql: str) -> list[tuple[str, str]]:
+def _extract_table_refs(sql: str, namespaces: Collection[str]) -> list[tuple[str, str]]:
     """Extract (namespace, table) pairs from SQL text.
 
-    Only matches references where the namespace is a known Iceberg zone
-    (bronze/silver/gold/mcp). This avoids false positives from SQL
-    table-alias.column references like r.cik or m.status, and from
-    namespace.table tokens inside string literals (e.g. a provenance value
-    'bronze.holdings.market_value') which are string data, not table refs.
+    Only references whose namespace is in ``namespaces`` count. There is no
+    built-in list: callers pass the namespaces that actually exist (see
+    :func:`_known_tables`), so a project whose tables live in
+    ``consumable.*`` is matched like one using ``gold.*`` (2026-09-08 audit,
+    Phase 1 item 13). Tokens inside string literals are never table refs.
     """
     refs = []
     seen = set()
@@ -253,13 +249,49 @@ def _extract_table_refs(sql: str) -> list[tuple[str, str]]:
         if is_literal:
             continue
         for ns, tbl in _TABLE_REF_RE.findall(segment):
-            if ns not in _KNOWN_NAMESPACES:
+            if ns not in namespaces:
                 continue
             key = (ns, tbl)
             if key not in seen:
                 seen.add(key)
                 refs.append(key)
     return refs
+
+
+def _declared_tables(rules: Iterable[dict]) -> set[tuple[str, str]]:
+    """(namespace, table) pairs named in the rules' own ``tables`` declarations."""
+    out = set()
+    for rule in rules:
+        for t in rule.get("tables", []):
+            if isinstance(t, str) and "." in t:
+                ns, tbl = t.split(".", 1)
+                out.add((ns, tbl))
+    return out
+
+
+def _declared_namespaces(rules: Iterable[dict]) -> set[str]:
+    """Namespaces named in the rules' own ``tables`` declarations."""
+    return {ns for ns, _ in _declared_tables(rules)}
+
+
+def _known_tables(catalog, rules: Iterable[dict]) -> set[tuple[str, str]]:
+    """Every table a rule's SQL may reference: the catalog's (shadow tables
+    under their real namespace), plus any a rule declares, so a declared table
+    missing from the catalog errors with the load failure.
+
+    Matching on whole tables rather than namespaces keeps a subquery alias
+    that shares a namespace's name (``) silver`` then ``silver.cnt``) from
+    being read as a table (2026-09-08 audit, item 13 verification).
+    """
+    tables = _declared_tables(rules)
+    for (ns,) in catalog.list_namespaces():
+        for ident in catalog.list_tables(ns):
+            tables.add((ns.removeprefix("shadow_"), ident[-1]))
+    return tables
+
+
+def _rule_table_refs(sql: str, tables: set[tuple[str, str]]) -> list[tuple[str, str]]:
+    return [ref for ref in _extract_table_refs(sql, {ns for ns, _ in tables}) if ref in tables]
 
 
 def _rewrite_sql(sql: str, table_refs: list[tuple[str, str]]) -> str:
@@ -491,9 +523,10 @@ def run_rules(
         _warn_skipped_proposed_rules(skipped_rules)
 
     # Collect all table references across all rules
+    known = _known_tables(catalog, sql_rules) if sql_rules else set()
     all_table_refs = []
     for rule in sql_rules:
-        refs = _extract_table_refs(rule["sql"])
+        refs = _rule_table_refs(rule["sql"], known)
         for ref in refs:
             if ref not in all_table_refs:
                 all_table_refs.append(ref)
@@ -516,7 +549,7 @@ def run_rules(
         # Execute each rule
         results = []
         for rule in sql_rules:
-            table_refs = _extract_table_refs(rule["sql"])
+            table_refs = _rule_table_refs(rule["sql"], known)
             missing = [unloadable[ref] for ref in table_refs if ref in unloadable]
             if missing:
                 results.append(_errored_result(rule, "; ".join(missing)))

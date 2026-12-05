@@ -9,6 +9,18 @@ Brightsmith uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Zone namespaces come from the manifest (2026-09-08 audit, Phase 1 item 13)
+
+Spec: `docs/specs/consumer-audit-item13-zone-namespaces.md`.
+
+- **The zone DQ gate runs rules on any namespace the manifest assigns to the zone.** Only `bronze`/`silver`/`gold`/`mcp` used to count as namespaces, so a project whose gold tables live in `consumable.*` had every rule skipped and every gate pass; on futureproof-data's warehouse that was all of its ~690 silver and gold rules. A zone now owns its own name, each source's `namespace:` (bronze), and the namespace of every step `target_table:` in that zone. Contract checks, the relocation preflight and `pipeline_gate`'s warehouse check use the same mapping. Projects whose rules start running may see P0 failures that were always there.
+- **A namespace assigned to two zones is a config error** (exit 4) instead of running its rules in the wrong gate.
+- **Rules on a namespace no zone owns are named in the run summary** (and `unassigned_rules` in `--output json`) rather than silently never run.
+- **`dq_runner` treats `ns.table` as a table only if that table exists in the catalog or the rule declares it.** A subquery aliased `silver` and read as `silver.cnt` used to be registered as a missing table and errored the rule.
+- **`scripts/migrate_zone_aliases.py` is optional and now migrates the catalog too.** It renames tables out of alias namespaces with the text, refuses when a rename would collide with an existing table, and lists project code that names an alias namespace or view; `--apply` refuses while any remain unless `--ignore-code`. It used to rewrite rule text only, leaving every rule pointing at tables that did not exist.
+- **Rule files without `category`, `priority` or `description` no longer crash the governance write** after their rules have run.
+- `get_catalog` logs a warning when it opens a catalog other than `config.CATALOG_PATH`.
+
 ## [0.5.0] — 2026-10-24
 
 _Remediation batch driven by `docs/technical-audit-2026-07-02.md`. Round 1 closed every Critical/High finding (C1, H1, H2, H4, H5). Round 2 (this batch) closes the remaining Definition-of-done items: consumer-journey CI, `pipeline_gate.py`/`run.py` coverage (H3), read-path scalability across every hot path including contract verification (M1/M6), DQ rules executing exactly once per pipeline run (M2), DQ rule lifecycle enforcement — **BREAKING** (M3), the SessionStart hook (M8), and governance-DB/hygiene documentation (M5/L5)._

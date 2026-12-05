@@ -489,7 +489,7 @@ def test_warehouse_population_namespace_missing(tmp_path, restore_config):
     _seed_warehouse(tmp_path, zone="silver")  # different namespace than "bronze"
     gate = _bronze_gate(tmp_path, all_completed=True)
     issues = gate._validate_warehouse_population("bronze")
-    assert any("Namespace 'bronze' not found" in i for i in issues)
+    assert any("No namespace of zone 'bronze'" in i for i in issues)
 
 
 def test_warehouse_population_no_tables_in_namespace(tmp_path, restore_config):

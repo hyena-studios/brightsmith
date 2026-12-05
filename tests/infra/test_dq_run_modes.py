@@ -209,3 +209,17 @@ def test_full_sync_takes_registry_dq_status_from_latest_real_run(gov_env):  # no
     [spec] = [row for row in get_current_specs() if row["spec_name"] == "s"]
     assert spec["dq_p0_passed"] is False
     assert spec["dq_score_pct"] == pytest.approx(0.0)
+
+
+def test_rule_without_category_still_records_its_result(gov_env):  # noqa: F811
+    """futureproof-data's rule files omit `category`; dq_runner passed None into
+    a required column, so the run crashed after executing every rule and the
+    zone was reported as a transform error (found verifying audit item 13)."""
+    from brightsmith.infra.governance_db import get_dq_rule_results, write_dq_rule_results, write_dq_rules
+
+    rule = {"rule_id": "R-1", "category": None, "priority": None, "description": None, "passed": True}
+    write_dq_rule_results("run-1", "s", [rule])
+    write_dq_rules("s", "consumable.t", [{**rule, "sql": "SELECT 1", "threshold": None, "status": None}])
+
+    [row] = get_dq_rule_results("run-1")
+    assert (row["category"], row["priority"]) == ("", "P3")

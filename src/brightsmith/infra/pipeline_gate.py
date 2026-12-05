@@ -809,20 +809,24 @@ class PipelineGate:
                 # issue with the repair command rather than reporting empty tables.
                 issues.append(str(exc))
                 return issues
-            namespaces = [ns[0] for ns in catalog.list_namespaces()]
+            from brightsmith.infra.zones import zone_namespaces
 
-            if zone not in namespaces:
+            namespaces = [ns[0] for ns in catalog.list_namespaces()]
+            # The zone's tables may live in other namespaces (consumable.* for
+            # gold); the manifest says which (2026-09-08 audit, item 13).
+            zone_ns = sorted(zone_namespaces(zone) & set(namespaces))
+            if not zone_ns:
                 issues.append(
-                    f"Namespace '{zone}' not found in Iceberg catalog — "
-                    f"pipeline has not written to the persistent warehouse. "
-                    f"Available namespaces: {namespaces}"
+                    f"No namespace of zone '{zone}' ({', '.join(sorted(zone_namespaces(zone)))}) "
+                    f"found in Iceberg catalog — pipeline has not written to the "
+                    f"persistent warehouse. Available namespaces: {namespaces}"
                 )
                 return issues
 
-            tables = catalog.list_tables(zone)
+            tables = [ident for ns in zone_ns for ident in catalog.list_tables(ns)]
             if not tables:
                 issues.append(
-                    f"No tables found in '{zone}' namespace — "
+                    f"No tables found in zone '{zone}' namespaces {zone_ns} — "
                     f"pipeline has not written to the persistent warehouse"
                 )
                 return issues

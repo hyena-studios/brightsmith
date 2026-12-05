@@ -101,22 +101,35 @@ class TestEvaluateThreshold:
 # ---------------------------------------------------------------------------
 
 
+MEDALLION = {"bronze", "silver", "gold", "mcp"}
+
+
 class TestExtractTableRefs:
     """_extract_table_refs finds namespace.table patterns in SQL."""
 
+    def test_any_namespace_the_caller_knows(self):
+        """2026-09-08 audit item 13: consumable.* used to be invisible because
+        only the four medallion names counted as namespaces."""
+        sql = "SELECT COUNT(*) FROM consumable.program_career_paths p JOIN base.x b ON p.id = b.id"
+        assert _extract_table_refs(sql, {"consumable", "base"}) == [
+            ("consumable", "program_career_paths"),
+            ("base", "x"),
+        ]
+        assert _extract_table_refs(sql, MEDALLION) == []
+
     def test_single_table(self):
-        refs = _extract_table_refs("SELECT * FROM silver.financial_facts")
+        refs = _extract_table_refs("SELECT * FROM silver.financial_facts", MEDALLION)
         assert ("silver", "financial_facts") in refs
 
     def test_cross_namespace_join(self):
         sql = "SELECT * FROM bronze.xbrl_company_facts r JOIN silver.entity_mappings m ON r.cik = m.cik"
-        refs = _extract_table_refs(sql)
+        refs = _extract_table_refs(sql, MEDALLION)
         assert ("bronze", "xbrl_company_facts") in refs
         assert ("silver", "entity_mappings") in refs
 
     def test_skips_alias_column_refs(self):
         sql = "SELECT r.cik, m.status FROM bronze.xbrl_company_facts r JOIN silver.entity_mappings m ON r.cik = m.cik"
-        refs = _extract_table_refs(sql)
+        refs = _extract_table_refs(sql, MEDALLION)
         # r.cik and m.status should be skipped (not known namespaces)
         assert ("r", "cik") not in refs
         assert ("m", "status") not in refs
@@ -126,22 +139,22 @@ class TestExtractTableRefs:
 
     def test_deduplicates(self):
         sql = "SELECT * FROM silver.financial_facts f WHERE f.cik IN (SELECT cik FROM silver.financial_facts)"
-        refs = _extract_table_refs(sql)
+        refs = _extract_table_refs(sql, MEDALLION)
         assert refs.count(("silver", "financial_facts")) == 1
 
     def test_no_table_refs(self):
-        refs = _extract_table_refs("SELECT 1")
+        refs = _extract_table_refs("SELECT 1", MEDALLION)
         assert refs == []
 
     def test_table_name_with_digits(self):
         """M4/T6a — a table name containing digits (e.g. a year-partitioned
         table) must resolve; the old `[a-z_]+` pattern couldn't match it."""
-        refs = _extract_table_refs("SELECT * FROM gold.revenue_2024")
+        refs = _extract_table_refs("SELECT * FROM gold.revenue_2024", MEDALLION)
         assert ("gold", "revenue_2024") in refs
 
     def test_table_name_with_digits_in_join(self):
         sql = "SELECT * FROM gold.revenue_2024 r JOIN silver.entity_mappings m ON r.cik = m.cik"
-        refs = _extract_table_refs(sql)
+        refs = _extract_table_refs(sql, MEDALLION)
         assert ("gold", "revenue_2024") in refs
         assert ("silver", "entity_mappings") in refs
 
@@ -153,7 +166,7 @@ class TestExtractTableRefs:
             "SELECT COUNT(*) FROM silver.networth_position "
             "WHERE value_source = 'bronze.holdings.market_value'"
         )
-        refs = _extract_table_refs(sql)
+        refs = _extract_table_refs(sql, MEDALLION)
         assert ("silver", "networth_position") in refs
         assert ("bronze", "holdings") not in refs
 
@@ -165,7 +178,7 @@ class TestExtractTableRefs:
             "JOIN bronze.holdings h ON h.security_name = n.security_name "
             "WHERE n.value_source = 'bronze.holdings.market_value'"
         )
-        refs = _extract_table_refs(sql)
+        refs = _extract_table_refs(sql, MEDALLION)
         assert ("silver", "networth_position") in refs
         assert ("bronze", "holdings") in refs
 
@@ -585,6 +598,32 @@ class TestRunRulesIntegration:
         assert rule["passed"] is False
         assert "silver.no_such_table" in rule["error"]
         assert result["p0_passed"] is False
+
+    def test_subquery_alias_named_like_a_namespace_is_not_a_table(self, iceberg_env):
+        """futureproof-data's SLV-CS-028 names its subqueries `silver` and `raw`
+        and reads `silver.cnt`; that is a column, not the table silver.cnt."""
+        rules = {
+            "spec": "alias",
+            "rules": [{
+                "rule_id": "ALIAS-001",
+                "priority": "P1",
+                "status": "active",
+                "sql": (
+                    "SELECT ABS(silver.cnt - raw.cnt) FROM "
+                    "(SELECT COUNT(*) AS cnt FROM silver.test_facts) silver, "
+                    "(SELECT COUNT(*) AS cnt FROM silver.test_facts) raw"
+                ),
+                "threshold": "result = 0",
+            }],
+        }
+        (iceberg_env["rules_dir"] / "alias.json").write_text(json.dumps(rules))
+        with patch("brightsmith.infra.dq_runner.DQ_RULES_DIR", iceberg_env["rules_dir"]), \
+             patch("brightsmith.infra.dq_runner.DQ_RESULTS_DIR", iceberg_env["results_dir"]):
+            result = run_rules(spec="alias", catalog=iceberg_env["catalog"])
+
+        [rule] = result["results"]
+        assert rule["error"] is None
+        assert rule["passed"] is True
 
     def test_run_rules_detects_duplicate_fact_ids(self, iceberg_env):
         """INT-002 (uniqueness) should fail -- we inserted a duplicate F1."""

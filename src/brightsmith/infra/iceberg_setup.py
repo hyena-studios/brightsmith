@@ -7,6 +7,7 @@ reads via the Arrow bridge pattern.
 from __future__ import annotations
 
 import datetime
+import logging
 import os
 import sqlite3
 from pathlib import Path
@@ -28,6 +29,8 @@ from pyiceberg.table import Table
 from pyiceberg.types import DateType
 
 from brightsmith import config
+
+logger = logging.getLogger(__name__)
 
 RELOCATE_COMMAND = "python -m brightsmith.infra.relocate --apply"
 
@@ -338,6 +341,18 @@ def get_catalog(warehouse_path: str | Path, catalog_path: str | Path) -> SqlCata
     cached = _CATALOG_CACHE.get(cache_key)
     if cached is not None:
         return cached
+
+    project_catalog = Path(config.CATALOG_PATH).resolve()
+    if catalog_path != project_catalog:
+        # Not wrong (tests and scratch work use their own catalogs), but a
+        # second catalog in a project is how a table goes missing: the DQ gate,
+        # the MCP server and governance all read config.CATALOG_PATH.
+        logger.warning(
+            "Opening catalog %s, which is not the project catalog %s; tables written "
+            "here are invisible to the pipeline, DQ gate and MCP server.",
+            catalog_path,
+            project_catalog,
+        )
 
     catalog = SqlCatalog(
         config.PROJECT_NAME,
