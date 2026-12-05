@@ -522,13 +522,19 @@ def _scan_limited_arrow(scan: DataScan, limit: int, projection: Schema) -> pa.Ta
     remaining = limit
     for batch in _sequential_scan_batches(scan, tasks, limit, projection):
         if batch.num_rows:
-            batch = batch.slice(0, remaining)
+            if batch.num_rows > remaining:
+                batch = batch.slice(0, remaining)
             chunks.append(pa.Table.from_batches([batch]))
             remaining -= batch.num_rows
             if remaining == 0:
                 break
     if chunks:
-        return pa.concat_tables(chunks, promote_options="permissive")
+        result = pa.concat_tables(chunks, promote_options="permissive")
+        # PyIceberg 0.7 slices the combined result even when all rows fit.
+        # Preserve its overflow for limits outside Arrow's signed 64-bit range.
+        if limit >= 2**63 and not hasattr(iceberg_arrow, "ArrowScan"):
+            return result.slice(0, limit)
+        return result
     return schema_to_pyarrow(projection, include_field_ids=False).empty_table()
 
 

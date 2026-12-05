@@ -371,6 +371,19 @@ class TestColumnAndLimitPushdown:
         assert len(opened) == expected_files
         assert delete_reads == [str(delete_path)]
 
+    @pytest.mark.parametrize("limit", [2**63 - 1, 2**63])
+    def test_large_limit_matches_native_scan(self, iceberg_env, limit):
+        table = iceberg_env["table"]
+        try:
+            expected = table.scan(limit=limit).to_arrow().to_pylist()
+        except OverflowError:
+            # PyIceberg 0.7 passes the limit to Arrow even when all rows fit.
+            with pytest.raises(OverflowError):
+                read_with_duckdb(table, limit=limit)
+        else:
+            assert len(expected) == 6
+            assert read_with_duckdb(table, limit=limit) == expected
+
     def test_limit_none_returns_all_rows(self, iceberg_env):
         assert len(read_with_duckdb(iceberg_env["table"], limit=None)) == 6
 
