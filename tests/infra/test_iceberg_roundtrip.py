@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime
 
 import pytest
+from pyiceberg.io.pyarrow import PyArrowFile
 from pyiceberg.schema import Schema
 from pyiceberg.types import DateType, DoubleType, NestedField, StringType
 
@@ -241,6 +242,36 @@ class TestColumnAndLimitPushdown:
     def test_limit_caps_row_count(self, iceberg_env):
         rows = read_with_duckdb(iceberg_env["table"], limit=2)
         assert len(rows) == 2
+
+    @pytest.mark.parametrize(
+        ("limit", "snapshot", "expected_rows", "expected_files"),
+        [(0, None, 0, 0), (1, None, 1, 1), (4, "snap2", 4, 2), (10, "snap2", 5, 2)],
+    )
+    def test_limit_stops_opening_parquet_files(
+        self, iceberg_env, monkeypatch, limit, snapshot, expected_rows, expected_files,
+    ):
+        opened = set()
+        original_open = PyArrowFile.open
+
+        def track_data_file(file, *args, **kwargs):
+            if file.location.endswith(".parquet"):
+                opened.add(file.location)
+            return original_open(file, *args, **kwargs)
+
+        monkeypatch.setattr(PyArrowFile, "open", track_data_file)
+        rows = read_with_duckdb(
+            iceberg_env["table"],
+            snapshot_id=iceberg_env[snapshot] if snapshot else None,
+            columns=["filed_date", "company_id"],
+            limit=limit,
+        )
+
+        assert len(rows) == expected_rows
+        assert len(opened) == expected_files
+        assert all(list(row) == ["company_id", "filed_date"] for row in rows)
+        assert all(isinstance(row["filed_date"], datetime.date) for row in rows)
+        if snapshot:
+            assert all(row["company_id"] != "COMP_D" for row in rows)
 
     def test_limit_none_returns_all_rows(self, iceberg_env):
         assert len(read_with_duckdb(iceberg_env["table"], limit=None)) == 6

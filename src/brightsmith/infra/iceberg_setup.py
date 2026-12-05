@@ -25,8 +25,17 @@ from pyiceberg.exceptions import (
 )
 from pyiceberg.io.pyarrow import schema_to_pyarrow
 from pyiceberg.schema import Schema
-from pyiceberg.table import Table
-from pyiceberg.types import DateType
+from pyiceberg.table import DataScan, FileScanTask, Table
+from pyiceberg.types import (
+    BooleanType,
+    DateType,
+    DecimalType,
+    DoubleType,
+    FloatType,
+    IntegerType,
+    LongType,
+    StringType,
+)
 
 from brightsmith import config
 
@@ -468,32 +477,60 @@ def records_to_arrow(table: Table, records: list[dict], strict: bool = True) -> 
     return pa.table(columns, schema=arrow_schema)
 
 
+class _SingleFileScan(DataScan):
+    """Run PyIceberg's own Arrow conversion for one planned file and its deletes."""
+
+    def __init__(self, scan: DataScan, task: FileScanTask, limit: int) -> None:
+        super().__init__(
+            scan.table_metadata,
+            scan.io,
+            row_filter=scan.row_filter,
+            selected_fields=scan.selected_fields,
+            case_sensitive=scan.case_sensitive,
+            snapshot_id=scan.snapshot_id,
+            options=scan.options,
+            limit=limit,
+        )
+        self._task = task
+
+    def plan_files(self) -> tuple[FileScanTask, ...]:
+        return (self._task,)
+
+
+def _scan_limited_arrow(scan: DataScan, limit: int, projection: Schema) -> pa.Table:
+    chunks = []
+    remaining = limit
+    if remaining > 0:
+        # PyIceberg may dispatch all planned data reads to its executor, even
+        # with a row limit. Give it one task at a time so the cap bounds I/O.
+        for task in scan.plan_files():
+            chunk = _SingleFileScan(scan, task, remaining).to_arrow()
+            if chunk.num_rows:
+                chunks.append(chunk)
+                remaining -= chunk.num_rows
+                if remaining == 0:
+                    break
+    if chunks:
+        return pa.concat_tables(chunks, promote_options="permissive")
+    return schema_to_pyarrow(projection, include_field_ids=False).empty_table()
+
+
 def read_with_duckdb(
     table: Table,
     snapshot_id: int | None = None,
     columns: list[str] | None = None,
     limit: int | None = None,
 ) -> list[dict]:
-    """Read an Iceberg table via PyIceberg scan → Arrow → DuckDB.
+    """Read Iceberg rows as dictionaries in the projected schema's order.
 
     Args:
         table: Iceberg table to read.
-        snapshot_id: Optional snapshot to pin the read to (unchanged behavior).
-        columns: Optional column projection. Passed to PyIceberg's
-            ``scan(selected_fields=...)``, which prunes columns at the scan
-            layer (not read off disk at all) rather than reading every column
-            and discarding some in Python. ``None`` (default) reads every
-            column — identical to the pre-existing behavior.
-        limit: Optional row cap. Passed to PyIceberg's ``scan(limit=...)``,
-            which stops the scan once satisfied rather than materializing the
-            whole table and slicing in Python. ``None`` (default) reads every
-            row — identical to the pre-existing behavior.
-
-    Note: PyIceberg's ``selected_fields`` does NOT preserve the caller's
-    column order — it returns fields in the table's schema order. The
-    returned dicts' keys are therefore built from the Arrow result's actual
-    schema (``arrow_table.schema.names``), not the ``columns`` argument, so
-    keys always line up with values regardless of the order requested.
+        snapshot_id: Optional snapshot to pin the read to.
+        columns: Optional projection applied by PyIceberg before reading
+            data files. By default, reads every column.
+        limit: Optional row cap. A limited scan plans against the snapshot's
+            metadata, then reads data files in order until it has enough rows.
+            By default, reads every row.
     """
     scan_kwargs: dict[str, Any] = {}
     if snapshot_id is not None:
@@ -503,7 +540,16 @@ def read_with_duckdb(
     if limit is not None:
         scan_kwargs["limit"] = limit
 
-    arrow_table = table.scan(**scan_kwargs).to_arrow()  # noqa: F841 — DuckDB resolves this from local scope
+    scan = table.scan(**scan_kwargs)
+    projection = scan.projection()
+    arrow_table = scan.to_arrow() if limit is None else _scan_limited_arrow(scan, limit, projection)
+
+    # Arrow produces the same Python values for these scalar fields. Keep the
+    # DuckDB conversion for types such as maps and timezone-aware timestamps
+    # whose Python representation differs.
+    arrow_scalar_types = (BooleanType, DateType, DecimalType, DoubleType, FloatType, IntegerType, LongType, StringType)
+    if projection.fields and all(isinstance(field.field_type, arrow_scalar_types) for field in projection.fields):
+        return arrow_table.to_pylist()
 
     with duckdb.connect() as con:
         result = con.sql("SELECT * FROM arrow_table").fetchall()
