@@ -16,6 +16,7 @@ Brightsmith uses [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - **An empty project no longer looks healthy.** With no zones registered (no `domain/manifest.yaml`, or no `pipeline:` steps), `python -m brightsmith.run` printed `Status: CONFIG_ERROR` with no reason, and `--zone bronze` reported `SUCCESS` (exit 0) having run nothing. Both now exit 4 and name the file to fix, on stderr, in the summary, and as `error` in `--output json`. A project that registers some zones still skips an unregistered one with a warning, as before.
+- **`setup init` writes a valid `pyproject.toml`.** The template's pytest `addopts` used `\'`, which is not a TOML escape, so `uv sync` failed on every freshly scaffolded project.
 - **The plugin install line in the README works.** The marketplace is renamed from `brightsmith-local` to `brightsmith`, so the plugin installs as `bs@brightsmith`.
 - **The chaos monkey's safety gate reads `BRIGHTSMITH_ENV`, as its docs say.** It still read the pre-rename `GRIST_ENV`, so the documented command (`CHAOS_MONKEY_ENABLED=True BRIGHTSMITH_ENV=dev`) was refused. `GRIST_ENV` is still honoured with a `DeprecationWarning` when `BRIGHTSMITH_ENV` is unset, like the other `GRIST_*` variables; `BRIGHTSMITH_ENV` wins when both are set.
 

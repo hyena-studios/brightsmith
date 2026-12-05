@@ -94,6 +94,15 @@ class TestDQTemplatesCopy:
 
 
 class TestPyprojectAndGitignore:
+    def test_pyproject_is_valid_toml(self, tmp_path):
+        """The template wrote `\\'not network\\'`, an illegal TOML escape, so
+        `uv sync` failed on every freshly scaffolded project."""
+        import tomllib
+
+        root = setup.init(project_name="test-proj", output_dir=tmp_path / "proj")
+        data = tomllib.loads((root / "pyproject.toml").read_text())
+        assert data["tool"]["pytest"]["ini_options"]["addopts"] == "-m 'not network'"
+
     def test_pyproject_written(self, tmp_path):
         root = setup.init(project_name="test-proj", output_dir=tmp_path / "proj")
         content = (root / "pyproject.toml").read_text()

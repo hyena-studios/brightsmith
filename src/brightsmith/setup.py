@@ -101,7 +101,7 @@ pythonpath = ["src"]
 markers = [
     "network: tests that require network access",
 ]
-addopts = "-m \\'not network\\'"
+addopts = "-m 'not network'"
 '''
     (root / "pyproject.toml").write_text(content)
 
