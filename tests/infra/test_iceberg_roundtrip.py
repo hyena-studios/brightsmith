@@ -285,3 +285,47 @@ class TestColumnAndLimitPushdown:
         assert len(calls) == 1
         assert "selected_fields" not in calls[0]
         assert "limit" not in calls[0]
+
+    def test_limit_reads_only_needed_data_files_on_multifile_table(self, tmp_path, monkeypatch):
+        """On a multi-file Iceberg table, limit=N must stop after reading only
+        as many data files as needed to satisfy N rows, without reading the
+        remaining files."""
+        catalog = get_catalog(tmp_path / "warehouse", tmp_path / "catalog.db")
+        table = get_or_create_table(catalog, "test_db", "multifile_limit", TEST_SCHEMA)
+
+        # Write 5 separate data files of 4 rows each (20 rows total).
+        for batch_idx in range(5):
+            batch = [
+                {
+                    "company_id": f"COMP_{batch_idx}_{row_idx}",
+                    "metric_name": "revenue",
+                    "value": float(batch_idx * 10 + row_idx),
+                    "reporting_period": "Q1-2025",
+                    "filed_date": datetime.date(2025, 1, 1),
+                }
+                for row_idx in range(4)
+            ]
+            append_data(table, batch)
+
+        planned_files = list(table.scan().plan_files())
+        assert len(planned_files) == 5
+
+        parquet_reads: list[str] = []
+        orig_new_input = table.io.new_input
+
+        def spy_new_input(location: str):
+            if str(location).endswith(".parquet"):
+                parquet_reads.append(str(location))
+            return orig_new_input(location)
+
+        monkeypatch.setattr(table.io, "new_input", spy_new_input)
+
+        # 5 rows spans 2 files (4 rows from file 1 + 1 row from file 2) — never all 5.
+        rows = read_with_duckdb(table, limit=5)
+        assert len(rows) == 5
+        assert len(parquet_reads) == 2
+
+        # limit=0 must return [] and read 0 data files.
+        parquet_reads.clear()
+        assert read_with_duckdb(table, limit=0) == []
+        assert len(parquet_reads) == 0
