@@ -474,7 +474,7 @@ def read_with_duckdb(
     columns: list[str] | None = None,
     limit: int | None = None,
 ) -> list[dict]:
-    """Read an Iceberg table via PyIceberg scan → Arrow → DuckDB.
+    """Read an Iceberg table via PyIceberg scan → Arrow.
 
     Args:
         table: Iceberg table to read.
@@ -484,17 +484,22 @@ def read_with_duckdb(
             layer (not read off disk at all) rather than reading every column
             and discarding some in Python. ``None`` (default) reads every
             column — identical to the pre-existing behavior.
-        limit: Optional row cap. Passed to PyIceberg's ``scan(limit=...)``,
-            which stops the scan once satisfied rather than materializing the
-            whole table and slicing in Python. ``None`` (default) reads every
-            row — identical to the pre-existing behavior.
+        limit: Optional row cap. Passed to PyIceberg's ``scan(limit=...)``
+            and enforced incrementally across planned ``FileScanTask``s (one
+            task at a time via ``ArrowScan.to_record_batches``) so reading
+            stops as soon as ``limit`` rows are satisfied, without
+            materializing the whole table or eagerly scheduling all data files
+            in memory. ``None`` (default) reads every row — identical to the
+            pre-existing behavior.
 
     Note: PyIceberg's ``selected_fields`` does NOT preserve the caller's
     column order — it returns fields in the table's schema order. The
-    returned dicts' keys are therefore built from the Arrow result's actual
-    schema (``arrow_table.schema.names``), not the ``columns`` argument, so
-    keys always line up with values regardless of the order requested.
+    returned dicts' keys come from the Arrow result's actual schema via
+    ``to_pylist()``, not the ``columns`` argument, so keys always line up
+    with values regardless of the order requested.
     """
+    from pyiceberg.io.pyarrow import ArrowScan
+
     scan_kwargs: dict[str, Any] = {}
     if snapshot_id is not None:
         scan_kwargs["snapshot_id"] = snapshot_id
@@ -503,12 +508,31 @@ def read_with_duckdb(
     if limit is not None:
         scan_kwargs["limit"] = limit
 
-    arrow_table = table.scan(**scan_kwargs).to_arrow()  # noqa: F841 — DuckDB resolves this from local scope
+    scan = table.scan(**scan_kwargs)
+    if limit is None:
+        return scan.to_arrow().to_pylist()
 
-    with duckdb.connect() as con:
-        result = con.sql("SELECT * FROM arrow_table").fetchall()
-    result_columns = arrow_table.schema.names
-    return [dict(zip(result_columns, row, strict=False)) for row in result]
+    if limit <= 0:
+        return []
+
+    rows: list[dict] = []
+    for task in scan.plan_files():
+        remaining = limit - len(rows)
+        if remaining <= 0:
+            break
+        arrow_scan = ArrowScan(
+            scan.table_metadata,
+            scan.io,
+            scan.projection(),
+            scan.row_filter,
+            scan.case_sensitive,
+            remaining,
+        )
+        for batch in arrow_scan.to_record_batches([task]):
+            rows.extend(batch.to_pylist())
+            if len(rows) >= limit:
+                return rows[:limit]
+    return rows
 
 
 def filter_existing_records(
