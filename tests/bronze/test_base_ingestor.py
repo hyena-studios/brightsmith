@@ -268,6 +268,13 @@ class TestLineageAttribution:
         assert events[0]["spec_reference"] == "docs/specs/raw-ingest-statements.md"
         assert events[0]["agent_id"] == "@document-extractor"
 
+        # COMPLETE carries them too: lineage verify finds a spec's row counts
+        # through it, and the ingest job name never contains the spec.
+        complete = query_lineage_events("bronze.test_data", event_type="COMPLETE")
+        assert len(complete) == 1
+        assert complete[0]["spec_reference"] == "docs/specs/raw-ingest-statements.md"
+        assert complete[0]["agent_id"] == "@document-extractor"
+
     def test_ingest_without_attribution_defaults_to_none(self, tmp_workspace, gov_warehouse):
         """Existing callers that don't pass spec_reference/agent_id keep the
         current NULL behavior."""

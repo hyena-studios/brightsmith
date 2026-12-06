@@ -19,7 +19,7 @@ import logging
 import re
 import sys
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import duckdb
@@ -446,6 +446,22 @@ def _table_row_count(iceberg_table) -> int:
     return int(snapshot.summary.get("total-records", 0))
 
 
+def _age_hours(value: object, now: datetime) -> float:
+    """Hours between ``value`` and ``now``, comparing instants.
+
+    DuckDB returns ``timestamptz`` converted to the session's local zone, so an
+    aware value is converted to UTC, never relabelled. A naive value is taken
+    as UTC, and a date as midnight UTC. Anything else counts as fresh.
+    """
+    if isinstance(value, datetime):
+        instant = value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
+    elif isinstance(value, date):
+        instant = datetime(value.year, value.month, value.day, tzinfo=UTC)
+    else:
+        return 0.0
+    return (now - instant).total_seconds() / 3600
+
+
 def verify_contract(
     name: str,
     contracts_dir: Path | None = None,
@@ -563,10 +579,7 @@ def verify_contract(
         timestamps = [t for r in rows if (t := r.get(measured_by))]
         if timestamps:
             latest = max(timestamps)
-            if hasattr(latest, "timestamp"):
-                age_hours = (datetime.now(UTC) - latest.replace(tzinfo=UTC)).total_seconds() / 3600
-            else:
-                age_hours = 0
+            age_hours = _age_hours(latest, datetime.now(UTC))
             if age_hours > max_hours:
                 results.append(ContractVerificationResult(
                     "freshness", "FAIL", f"{age_hours:.0f}h ago, max {max_hours}h",

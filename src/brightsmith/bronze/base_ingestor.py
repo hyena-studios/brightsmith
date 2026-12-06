@@ -316,6 +316,8 @@ class BaseIngestor(ABC):
                 snapshot_id=snapshot_id,
                 row_count=total_new,
                 skipped_duplicates=total_skipped,
+                spec_reference=spec_reference,
+                agent_id=agent_id,
                 catalog=table.catalog,
             )
         except Exception:

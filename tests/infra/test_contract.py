@@ -444,3 +444,67 @@ def test_row_count_check_reflects_real_count(tmp_path, monkeypatch):
     row_count_result = next(r for r in results if r.check == "row_count")
     assert row_count_result.status == "FAIL"
     assert "5 rows, min 100" in row_count_result.detail
+
+
+# ---------------------------------------------------------------------------
+# Freshness must compare instants, whatever timezone the value comes back in
+# ---------------------------------------------------------------------------
+
+
+def test_age_hours_converts_an_aware_value_instead_of_relabelling_it():
+    """DuckDB returns timestamptz in the session's local zone. Relabelling
+    10:00-06:00 as 10:00 UTC made data 6 hours fresher (or staler) than it was."""
+    from datetime import UTC, datetime, timedelta, timezone
+
+    from brightsmith.infra.contract import _age_hours
+
+    now = datetime(2026, 12, 6, 18, 0, tzinfo=UTC)
+    chicago = timezone(timedelta(hours=-6))
+    assert _age_hours(datetime(2026, 12, 6, 11, 0, tzinfo=chicago), now) == 1.0
+
+
+def test_age_hours_treats_a_naive_value_as_utc():
+    from datetime import UTC, datetime
+
+    from brightsmith.infra.contract import _age_hours
+
+    now = datetime(2026, 12, 6, 18, 0, tzinfo=UTC)
+    assert _age_hours(datetime(2026, 12, 6, 15, 0), now) == 3.0
+
+
+def test_age_hours_measures_a_date_from_midnight_utc():
+    """A date column used to count as 0 hours old, so stale data always passed."""
+    from datetime import UTC, date, datetime
+
+    from brightsmith.infra.contract import _age_hours
+
+    now = datetime(2026, 12, 6, 12, 0, tzinfo=UTC)
+    assert _age_hours(date(2026, 12, 1), now) == 5 * 24 + 12
+
+
+def test_freshness_of_a_just_written_timestamptz_is_zero_hours(tmp_path, monkeypatch):
+    """End to end through a real timestamptz column read back by DuckDB."""
+    from datetime import UTC, datetime, timedelta
+
+    from pyiceberg.schema import Schema
+    from pyiceberg.types import NestedField, StringType, TimestamptzType
+
+    from brightsmith.infra.contract import generate_contract, load_contract, save_contract
+    from brightsmith.infra.iceberg_setup import append_data, get_catalog, get_or_create_table
+
+    warehouse, catalog_db = _seed_env(tmp_path, monkeypatch)
+    schema = Schema(
+        NestedField(1, "widget_id", StringType(), required=True),
+        NestedField(2, "ingested_at", TimestamptzType(), required=False),
+    )
+    catalog = get_catalog(warehouse, catalog_db)
+    tbl = get_or_create_table(catalog, "gold", "fresh_widget", schema)
+    append_data(tbl, [{"widget_id": "W1", "ingested_at": datetime.now(UTC) - timedelta(minutes=10)}])
+
+    generate_contract("gold.fresh_widget", grain_columns=["widget_id"])
+    contract = load_contract("fresh-widget")
+    contract["quality"]["freshness"] = {"max_staleness_hours": 1, "measured_by": "ingested_at"}
+    save_contract(contract)
+
+    fresh = next(r for r in verify_contract("fresh-widget") if r.check == "freshness")
+    assert (fresh.status, fresh.detail) == ("PASS", "0h ago, max 1h")

@@ -238,6 +238,8 @@ def emit_complete(
     dq_p0_passed: bool | None = None,
     duration_ms: int | None = None,
     transformation_steps: list[dict] | None = None,
+    spec_reference: str | None = None,
+    agent_id: str | None = None,
     catalog: Catalog | None = None,
     strict: bool = False,
 ) -> None:
@@ -261,8 +263,8 @@ def emit_complete(
             "duration_ms": duration_ms,
             "error_message": None,
             "event_time": datetime.now(UTC),
-            "spec_reference": None,
-            "agent_id": None,
+            "spec_reference": spec_reference,
+            "agent_id": agent_id,
             "transformation_steps": json.dumps(transformation_steps) if transformation_steps else None,
         },
         catalog,
@@ -277,6 +279,8 @@ def emit_fail(
     producer: str,
     error_message: str,
     duration_ms: int | None = None,
+    spec_reference: str | None = None,
+    agent_id: str | None = None,
     catalog: Catalog | None = None,
     strict: bool = False,
 ) -> None:
@@ -300,8 +304,8 @@ def emit_fail(
             "duration_ms": duration_ms,
             "error_message": error_message[:4000] if error_message else None,
             "event_time": datetime.now(UTC),
-            "spec_reference": None,
-            "agent_id": None,
+            "spec_reference": spec_reference,
+            "agent_id": agent_id,
             "transformation_steps": None,
         },
         catalog,
@@ -758,18 +762,24 @@ def cmd_verify(spec_name: str) -> int:
         print("[FAIL] No lineage events recorded")
         return 1
 
-    # Find events matching this spec (by job_name containing spec_name, or by spec_reference)
+    # Events for this spec: those naming it in job_name or spec_reference,
+    # plus every other event in the same runs (COMPLETE events written before
+    # emit_complete took spec_reference carry it only on their START).
+    pattern = f"%{spec_name}%"
     with duckdb.connect() as con:
-        rel = con.sql(f"""
-            SELECT *
-            FROM arrow_table
-            WHERE job_name LIKE '%{spec_name}%'
-               OR (spec_reference IS NOT NULL AND spec_reference LIKE '%{spec_name}%')
+        rel = con.execute(
+            """
+            WITH matched AS (
+                SELECT DISTINCT run_id FROM arrow_table
+                WHERE job_name LIKE $pattern OR spec_reference LIKE $pattern
+            )
+            SELECT * FROM arrow_table
+            WHERE run_id IN (SELECT run_id FROM matched)
             ORDER BY event_time DESC
-        """)
-        # NB: use the relation's own columns — con.description is None after
-        # con.sql() (it is only populated by con.execute()).
-        event_columns = rel.columns
+            """,
+            {"pattern": pattern},
+        )
+        event_columns = [d[0] for d in rel.description]
         events = rel.fetchall()
     events_dicts = [dict(zip(event_columns, row, strict=False)) for row in events]
 
@@ -781,16 +791,24 @@ def cmd_verify(spec_name: str) -> int:
         start_count = sum(1 for e in events_dicts if e["event_type"] == "START")
         checks.append(("Events exist", True, f"{len(events_dicts)} events ({start_count} START, {complete_count} COMPLETE)"))
 
-    # Get latest COMPLETE event
-    latest_complete = next((e for e in events_dicts if e["event_type"] == "COMPLETE"), None)
+    completes = [e for e in events_dicts if e["event_type"] == "COMPLETE"]
+    latest_complete = completes[0] if completes else None
 
     if latest_complete:
-        # Check 2: Row count
+        # Check 2: Row count. A re-run that adds 0 rows is idempotent promote
+        # working; what matters is that some run of this spec landed rows.
         rc = latest_complete.get("row_count")
+        landed = next((e for e in completes if (e.get("row_count") or 0) > 0), None)
         if rc and rc > 0:
             checks.append(("Row count", True, f"{rc} rows"))
+        elif landed is not None:
+            checks.append((
+                "Row count", True,
+                f"latest run added {rc or 0} (idempotent re-run); "
+                f"{landed['row_count']} rows landed at {landed['event_time']}",
+            ))
         else:
-            checks.append(("Row count", False, f"row_count={rc}"))
+            checks.append(("Row count", False, f"no run of this spec landed rows (latest row_count={rc})"))
 
         # Check 3: Snapshot ID
         snap = latest_complete.get("output_snapshot_id")

@@ -261,6 +261,8 @@ def _emit_promote_lineage(
         snapshot_id=snapshot_id,
         row_count=row_count,
         skipped_duplicates=skipped,
+        spec_reference=spec_name,
+        agent_id=agent_name or None,
         catalog=table.catalog,
         strict=True,
     )
