@@ -71,8 +71,10 @@ def _scaffold_directories(root: Path, project_name: str) -> None:
     for d in dirs:
         (root / d).mkdir(parents=True, exist_ok=True)
 
-    # Create __init__.py files
-    for init_dir in ["src/bronze", "tests/bronze", "tests/infra", "tests/integration"]:
+    # Create __init__.py files. tests/ itself needs one: without it pytest puts
+    # tests/ on sys.path and imports tests/bronze as the package `bronze`,
+    # hiding src/bronze from every ingestor test.
+    for init_dir in ["src/bronze", "tests", "tests/bronze", "tests/infra", "tests/integration"]:
         init_file = root / init_dir / "__init__.py"
         if not init_file.exists():
             init_file.write_text("")

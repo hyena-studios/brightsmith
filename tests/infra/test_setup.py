@@ -38,6 +38,27 @@ class TestScaffoldDirectories:
             assert (root / "governance" / d).is_dir(), f"missing governance/{d}"
 
 
+class TestScaffoldedTestsCanImportTheirCode:
+    def test_tests_bronze_does_not_shadow_src_bronze(self, tmp_path):
+        """A project's first ingestor test imports `bronze.<module>`. Without
+        tests/__init__.py, pytest put tests/ on sys.path and imported the test
+        folder as the package `bronze`, hiding src/bronze."""
+        import subprocess
+        import sys
+
+        root = setup.init(project_name="p", output_dir=tmp_path / "p")
+        (root / "src" / "bronze" / "thing_ingestor.py").write_text("VALUE = 42\n")
+        (root / "tests" / "bronze" / "test_thing.py").write_text(
+            "from bronze.thing_ingestor import VALUE\n\n"
+            "def test_value():\n    assert VALUE == 42\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/bronze"],
+            cwd=root, capture_output=True, text=True,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+
+
 class TestDQTemplatesCopy:
     """H4a — templates must ship in the wheel and be copied reliably."""
 
