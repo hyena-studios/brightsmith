@@ -90,8 +90,11 @@ class ConceptNormalizer:
     def __init__(self, mappings_dir: Path | None = None):
         """Load mappings from all JSON files in mappings_dir.
 
-        If mappings_dir is None or doesn't exist, operates in
-        discovery mode — all concepts return as unmapped.
+        mappings_dir None means the project declares no mappings: discovery
+        mode, every concept returns as unmapped. A folder that is named but
+        missing, or holds no JSON files, raises FileNotFoundError: silently
+        treating every concept as unmapped would hide a wrong path or a
+        mapping file in the wrong format.
         """
         self._business_terms: dict[str, dict] = {}
         self._exact_mappings: dict[str, tuple[str, str, str]] = {}
@@ -105,30 +108,29 @@ class ConceptNormalizer:
             "tier_2_pattern": 0, "tier_3": 0, "unmapped": 0,
         }
 
-        if mappings_dir is None or not Path(mappings_dir).exists():
-            if mappings_dir is not None:
-                logger.info(
-                    "No concept mappings found at %s. "
-                    "Operating in discovery mode — all concepts will be unmapped.",
-                    mappings_dir,
-                )
-            else:
-                logger.info(
-                    "No concept mappings found. "
-                    "Operating in discovery mode — all concepts will be unmapped.",
-                )
+        if mappings_dir is None:
+            logger.info(
+                "No concept mappings declared. "
+                "Operating in discovery mode — all concepts will be unmapped.",
+            )
             return
 
         mappings_path = Path(mappings_dir)
-        json_files = sorted(mappings_path.glob("*.json"))
-
-        if not json_files:
-            logger.info(
-                "No concept mappings found in %s. "
-                "Operating in discovery mode — all concepts will be unmapped.",
-                mappings_dir,
+        if not mappings_path.is_dir():
+            raise FileNotFoundError(
+                f"Concept mappings folder {mappings_path} does not exist. "
+                "Create it with *.json mapping files, or remove the "
+                "concept_mappings hint from domain/manifest.yaml for discovery mode."
             )
-            return
+
+        json_files = sorted(mappings_path.glob("*.json"))
+        if not json_files:
+            others = sorted(p.name for p in mappings_path.iterdir() if p.is_file())
+            raise FileNotFoundError(
+                f"Concept mappings folder {mappings_path} has no *.json files"
+                + (f" (found: {', '.join(others[:5])})" if others else "")
+                + ". Mappings are read only from JSON files in this folder."
+            )
 
         for json_file in json_files:
             self._load_mapping_file(json_file)

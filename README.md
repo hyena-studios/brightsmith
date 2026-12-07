@@ -226,7 +226,7 @@ python -m brightsmith.infra.relocate --relative   # repo-relative paths, for com
 | Manifest | `domain/manifest.yaml` | Sources, pipeline steps per zone, optional MCP server class |
 | Source config | `domain/sources/*.yaml` | Entity IDs, fetch methods, dedup grain — single- or multi-table |
 | Ingestor | `src/bronze/my_ingestor.py` | `fetch()` + `flatten()`, extending `brightsmith.bronze.BaseIngestor` |
-| Concept mappings | `domain/concept-mappings/*.json` | Optional — discovery mode kicks in if absent |
+| Concept mappings | `domain/concept-mappings/*.json` | Optional — leave the manifest hint out for discovery mode; a declared folder must exist and hold JSON files |
 | Glossaries | `glossaries/` | Optional standard/domain term definitions |
 
 Everything entity-specific lives here or in governance artifacts — never in Python. Adding a new entity is a config change and a re-run, not a code change; the framework treats hardcoded entity data as a governance violation.
