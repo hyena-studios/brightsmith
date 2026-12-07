@@ -32,6 +32,7 @@ import yaml
 
 from brightsmith import config
 from brightsmith.infra.governance.serializers import normalize_zone
+from brightsmith.infra.schema_docs import describe_column
 
 logger = logging.getLogger(__name__)
 
@@ -214,7 +215,7 @@ def _field_from_column(column: dict, glossary: dict[str, dict]) -> dict:
 
     field: dict[str, Any] = {"name": name, "expression": _expression(name)}
 
-    description = column.get("description") or (term.get("definition", "") if term else "")
+    description = describe_column(column, glossary)
     if description:
         field["description"] = description
 

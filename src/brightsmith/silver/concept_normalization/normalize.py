@@ -102,6 +102,7 @@ class ConceptNormalizer:
         self._pattern_rules: list[tuple[str, str, str, str]] = []
         self._heuristic_categories: list[tuple[str, str, str]] = []
         self._source_mappings: list[str] = []
+        self._rules: list[dict] = []  # every rule as loaded, for mapping_rows()
         self._unmapped_concepts: list[str] = []
         self._classify_counts: dict[str, int] = {
             "total": 0, "tier_1": 0, "tier_2_prefix": 0,
@@ -156,8 +157,17 @@ class ConceptNormalizer:
         for bt_id, bt_data in data.get("business_terms", {}).items():
             self._business_terms[bt_id] = bt_data
 
+        def record(match_method: str, tier: int, confidence: float, rule: str,
+                   term_id: str | None, stmt: str, cat: str) -> None:
+            self._rules.append({
+                "match_method": match_method, "tier": tier, "confidence": confidence,
+                "rule": rule, "business_term_id": term_id,
+                "financial_statement": stmt, "category": cat, "source_mapping": source_name,
+            })
+
         for concept, mapping in data.get("exact_mappings", {}).items():
             self._exact_mappings[concept] = (mapping[0], mapping[1], mapping[2])
+            record("exact_match", 1, 1.0, concept, mapping[0], mapping[1], mapping[2])
 
         for rule in data.get("prefix_rules", []):
             self._prefix_rules.append((
@@ -166,6 +176,8 @@ class ConceptNormalizer:
                 rule["financial_statement"],
                 rule["category"],
             ))
+            record("prefix_match", 2, 0.7, rule["prefix"], rule["business_term_id"],
+                   rule["financial_statement"], rule["category"])
 
         for rule in data.get("pattern_rules", []):
             self._pattern_rules.append((
@@ -174,6 +186,8 @@ class ConceptNormalizer:
                 rule["financial_statement"],
                 rule["category"],
             ))
+            record("pattern_match", 3, 0.6, rule["pattern"], rule["business_term_id"],
+                   rule["financial_statement"], rule["category"])
 
         for substring, heuristic in data.get("heuristic_categories", {}).items():
             self._heuristic_categories.append((
@@ -181,6 +195,33 @@ class ConceptNormalizer:
                 heuristic["financial_statement"],
                 heuristic["category"],
             ))
+            record("heuristic", 4, 0.3, substring, None,
+                   heuristic["financial_statement"], heuristic["category"])
+
+    def mapping_rows(self) -> list[dict]:
+        """Every loaded rule as one row, in the order classify() tries them.
+
+        The concept map as data: what ``publish_concept_map`` writes to the
+        warehouse so agents can ask "what maps to revenue?" with a query. A rule
+        whose term is not among the files' ``business_terms`` keeps its id with
+        no name.
+        """
+        # Mirror classify(): a concept mapped in two files takes the later file's
+        # exact mapping; for prefix, pattern and heuristic rules the first wins.
+        effective: dict[tuple[str, str], dict] = {}
+        for r in self._rules:
+            key = (r["match_method"], r["rule"])
+            if r["match_method"] == "exact_match" or key not in effective:
+                effective[key] = r
+        rows = []
+        for r in sorted(effective.values(), key=lambda r: r["tier"]):
+            term = self._business_terms.get(r["business_term_id"] or "", {})
+            rows.append({
+                **r,
+                "business_term": term.get("name"),
+                "business_term_display": term.get("display_name"),
+            })
+        return rows
 
     def classify(self, concept: str) -> NormalizationResult:
         """Classify a concept through the tier hierarchy.

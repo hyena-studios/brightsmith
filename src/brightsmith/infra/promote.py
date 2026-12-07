@@ -26,6 +26,7 @@ from pyiceberg.expressions import In
 from pyiceberg.table import Table
 
 from brightsmith.infra.iceberg_setup import _require_ids, records_to_arrow
+from brightsmith.infra.schema_docs import sync_table_docs
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +103,9 @@ def promote(
     if not records:
         return _result(0, 0, 0, 0, None)
     _require_ids(records, id_field)
+
+    # Keep the schema's column docs in step with the table's data contract.
+    sync_table_docs(table)
 
     table_name = ".".join(table.name())
     excluded = FRAMEWORK_FIELDS | {id_field, *ignore_fields}
