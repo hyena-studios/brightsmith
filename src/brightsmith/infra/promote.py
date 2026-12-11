@@ -149,6 +149,14 @@ def promote(
             "Promote %s: 0 new rows (%d identical, %d conflicting grain ids)",
             spec_name or table_name, skipped, reported_conflicts,
         )
+        if spec_name:
+            # The run still read its inputs and confirmed the table is current: record it, with 0 rows
+            # written against the snapshot it confirmed, so lineage shows every run and what it read.
+            current = table.current_snapshot()
+            _emit_promote_lineage(
+                table, table_name, spec_name, agent_name, current.snapshot_id if current else None, 0, skipped,
+                input_tables,
+            )
         return _result(0, skipped, reported_conflicts, 0, None)
 
     arrow_rows = incoming.take(pa.array(write_idx, type=pa.int64()))
