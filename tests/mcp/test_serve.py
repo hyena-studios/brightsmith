@@ -175,15 +175,36 @@ class TestGenuineErrorLogging:
     """The fallback warning must only fire on genuine errors (bad class/module),
     never merely because a shape wasn't used."""
 
-    def test_broken_top_level_config_logs_warning_and_falls_back(self, tmp_path, restore_config, caplog):
+    def test_broken_top_level_config_fails_closed(self, tmp_path, restore_config, caplog):
+        """A declared domain server that cannot load must not be replaced by the base server,
+        whose generic query tools the project may have removed on purpose."""
+        from brightsmith.serve import DomainServerLoadError
+
         _write_manifest(tmp_path, mcp={"module": "no_such_module_xyz", "class": "Nope"})
         cfg.configure(project_root=tmp_path)
 
-        with caplog.at_level(logging.WARNING):
-            server = _load_server()
+        with caplog.at_level(logging.WARNING), pytest.raises(DomainServerLoadError, match="Nope"):
+            _load_server()
 
-        assert type(server) is BaseMCPServer
         assert any("Could not load domain MCP server" in r.message for r in caplog.records)
+
+    def test_broken_pipeline_zones_entry_fails_closed(self, tmp_path, restore_config):
+        from brightsmith.serve import DomainServerLoadError
+
+        _write_manifest(tmp_path, pipeline={"zones": {"mcp": [{"name": "x", "module": "no_such_module_xyz", "class": "Nope"}]}})
+        cfg.configure(project_root=tmp_path)
+
+        with pytest.raises(DomainServerLoadError):
+            _load_server()
+
+    def test_main_exits_with_the_reason_instead_of_serving(self, tmp_path, restore_config):
+        from brightsmith import serve
+
+        _write_manifest(tmp_path, mcp={"module": "no_such_module_xyz", "class": "Nope"})
+        cfg.configure(project_root=tmp_path)
+
+        with pytest.raises(SystemExit, match="Could not load domain MCP server"):
+            serve.main()
 
     def test_no_mcp_config_at_all_does_not_warn(self, tmp_path, restore_config, caplog):
         _write_manifest(tmp_path, pipeline={"bronze": {"module": "x", "function": "main"}})
