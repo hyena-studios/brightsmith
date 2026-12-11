@@ -469,11 +469,19 @@ class BaseMCPServer:
         """Get DQ scorecard for a table."""
         from brightsmith.config import DQ_SCORECARDS_DIR
         table_name = input_dict["table"]
-        # Find scorecard files matching the table
-        if DQ_SCORECARDS_DIR.exists():
-            for f in DQ_SCORECARDS_DIR.glob("*.md"):
-                if table_name.replace(".", "-") in f.stem or table_name.split(".")[-1] in f.stem:
-                    return {"table": table_name, "scorecard": f.read_text()}
+        if not DQ_SCORECARDS_DIR.exists():
+            return {"table": table_name, "scorecard": "No scorecard found"}
+        # Scorecards are per spec and named with hyphens (<spec>-scorecard.md); table names use
+        # underscores. First the specs whose DQ rules read the table, then a name match.
+        specs = _specs_with_rules_on(table_name)
+        for spec in specs:
+            f = DQ_SCORECARDS_DIR / f"{spec}-scorecard.md"
+            if f.exists():
+                return {"table": table_name, "spec": spec, "scorecard": f.read_text()}
+        wanted = {table_name.replace(".", "-").replace("_", "-"), table_name.split(".")[-1].replace("_", "-")}
+        for f in sorted(DQ_SCORECARDS_DIR.glob("*.md")):
+            if any(w in f.stem.replace("_", "-") for w in wanted):
+                return {"table": table_name, "scorecard": f.read_text()}
         return {"table": table_name, "scorecard": "No scorecard found"}
 
     def _handle_get_lineage(self, input_dict: dict) -> dict:
@@ -483,14 +491,19 @@ class BaseMCPServer:
         # 1. Try Iceberg lineage_events table (runtime data)
         try:
             from brightsmith.infra.lineage import query_lineage_events
-            events = query_lineage_events(table_name, limit=5)
+            events = query_lineage_events(table_name, limit=20)
             if events:
                 latest = events[0]
-                input_tables_raw = latest.get("input_tables", "[]")
-                try:
-                    input_tables = json.loads(input_tables_raw) if isinstance(input_tables_raw, str) else input_tables_raw
-                except (json.JSONDecodeError, TypeError):
-                    input_tables = []
+                # Inputs are recorded on a run's START event; COMPLETE carries the counts. Read
+                # them from the same run, falling back to the newest event that names inputs.
+                same_run = [e for e in events if e.get("run_id") == latest.get("run_id")]
+                input_tables = []
+                for e in same_run + events:
+                    found = _parse_inputs(e.get("input_tables"))
+                    if found:
+                        input_tables = found
+                        break
+                last_write = next((e for e in events if (e.get("row_count") or 0) > 0), None)
                 return self.attach_governance({
                     "table": table_name,
                     "source": "runtime",
@@ -504,6 +517,12 @@ class BaseMCPServer:
                         "dq_total": latest.get("dq_rules_total"),
                     },
                     "input_tables": input_tables,
+                    "last_write": None if last_write is None else {
+                        "run_id": last_write.get("run_id"),
+                        "event_time": str(last_write.get("event_time", "")),
+                        "row_count": last_write.get("row_count"),
+                        "snapshot_id": last_write.get("output_snapshot_id"),
+                    },
                     "event_count": len(events),
                 }, table_name)
         except Exception:
@@ -1042,3 +1061,32 @@ class BaseMCPServer:
         server = self.create_mcp_server()
         async with stdio_server() as (read_stream, write_stream):
             await server.run(read_stream, write_stream, server.create_initialization_options())
+
+
+def _parse_inputs(raw) -> list:
+    """A lineage event's input_tables, stored as a JSON array string."""
+    if not raw:
+        return []
+    try:
+        return json.loads(raw) if isinstance(raw, str) else list(raw)
+    except (json.JSONDecodeError, TypeError):
+        return []
+
+
+def _specs_with_rules_on(table_name: str) -> list[str]:
+    """Specs whose DQ rules read ``table_name`` (rule files are named for their spec)."""
+    import re
+
+    from brightsmith.config import DQ_RULES_DIR
+
+    pattern = re.compile(rf"\b{re.escape(table_name)}\b")
+    specs = []
+    if DQ_RULES_DIR.exists():
+        for f in sorted(DQ_RULES_DIR.glob("*.json")):
+            try:
+                rules = json.loads(f.read_text()).get("rules", [])
+            except (json.JSONDecodeError, OSError, AttributeError):
+                continue
+            if any(pattern.search(r.get("sql") or "") for r in rules):
+                specs.append(f.stem)
+    return specs
