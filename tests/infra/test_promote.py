@@ -1,5 +1,6 @@
 """Tests for idempotent promote pattern."""
 
+import json
 import tempfile
 from pathlib import Path
 
@@ -380,3 +381,24 @@ def test_promote_lineage_failure_raises_when_spec_named(monkeypatch):
             promote(table, _make_records(["AAPL"], [1]), spec_name="s")
         # Without a spec name no lineage is requested, so nothing to fail.
         assert promote(table, _make_records(["MSFT"], [2]))["promoted"] == 1
+
+
+def test_promote_lineage_records_input_tables_for_downstream_walks():
+    """promote() wrote `input_tables=[]` on every event, so no silver or gold
+    table was ever recorded as another's input and blast-radius queries found
+    nothing downstream of a silver table."""
+    with tempfile.TemporaryDirectory() as tmp:
+        table = _setup_table(Path(tmp))
+        promote(
+            table, _make_records(["AAPL"], [1]), spec_name="gold-test", agent_name="@t",
+            input_tables=("silver.prices", "silver.tickers"),
+        )
+        start = next(e for e in _lineage_rows(table.catalog) if e["event_type"] == "START")
+        assert json.loads(start["input_tables"]) == ["silver.prices", "silver.tickers"]
+
+
+def test_promote_rejects_a_bare_string_as_input_tables():
+    with tempfile.TemporaryDirectory() as tmp:
+        table = _setup_table(Path(tmp))
+        with pytest.raises(TypeError, match="input_tables"):
+            promote(table, _make_records(["AAPL"], [1]), input_tables="silver.prices")

@@ -17,7 +17,7 @@ Usage:
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Literal
 
 import duckdb
@@ -67,6 +67,7 @@ def promote(
     agent_name: str = "",
     on_conflict: OnConflict = "error",
     ignore_fields: tuple[str, ...] = (),
+    input_tables: Sequence[str] = (),
 ) -> dict:
     """Idempotent promote: append new grains, skip identical ones, surface changes.
 
@@ -84,12 +85,18 @@ def promote(
             appends the new ones in a single commit.
         ignore_fields: Extra columns excluded from the payload comparison, on top
             of ``id_field`` and :data:`FRAMEWORK_FIELDS`.
+        input_tables: Fully qualified tables the records were built from (for
+            example ``("silver.orders", "silver.customers")``). Recorded on the
+            promote START lineage event so downstream and blast-radius queries
+            can walk silver and gold; without it the event records no inputs.
 
     Returns:
         ``{"promoted", "skipped", "conflicts", "replaced", "snapshot_id"}``.
         ``skipped`` counts identical records only; ``conflicts`` counts records
         whose values differ from the table (always 0 under ``"error"``).
     """
+    if isinstance(input_tables, str):
+        raise TypeError("input_tables must be a sequence of table names, not a single string")
     if on_conflict not in ("error", "skip", "replace"):
         raise ValueError(f"on_conflict must be 'error', 'skip' or 'replace', not {on_conflict!r}")
     if not records:
@@ -159,7 +166,9 @@ def promote(
     )
 
     if spec_name:
-        _emit_promote_lineage(table, table_name, spec_name, agent_name, snapshot_id, len(write_idx), skipped)
+        _emit_promote_lineage(
+            table, table_name, spec_name, agent_name, snapshot_id, len(write_idx), skipped, input_tables
+        )
 
     return _result(len(new_ids), skipped, reported_conflicts, len(replaced), snapshot_id)
 
@@ -233,6 +242,7 @@ def _emit_promote_lineage(
     snapshot_id: int | None,
     row_count: int,
     skipped: int,
+    input_tables: Sequence[str] = (),
 ) -> None:
     """Write promote START/COMPLETE events into the table's own catalog.
 
@@ -245,7 +255,7 @@ def _emit_promote_lineage(
     job = f"promote:{spec_name}"
     run_id = emit_start(
         job_name=job,
-        input_tables=[],
+        input_tables=list(input_tables),
         output_table=table_name,
         producer=producer,
         spec_reference=spec_name,
