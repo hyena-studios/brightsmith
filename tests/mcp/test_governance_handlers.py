@@ -116,6 +116,34 @@ def test_get_lineage_serves_inputs_from_the_start_event_through_the_real_query(m
     assert out["input_tables"] == ["silver.a", "silver.b"]
     assert out["latest_event"]["run_id"] == "r2" and out["latest_event"]["row_count"] == 0
     assert out["last_write"]["run_id"] == "r1" and out["last_write"]["rows_written"] == 12
+    assert out["input_tables_recorded"] is True and "declared_sources" not in out
+
+
+def test_get_lineage_says_when_no_inputs_are_recorded_and_gives_the_declared_sources(project, tmp_path, monkeypatch):
+    """A lookup built from config records no input tables; the answer must say so, not just []."""
+    import datetime as dt
+
+    import brightsmith.infra.lineage as lineage
+
+    contracts = tmp_path / "governance" / "data-contracts"
+    contracts.mkdir(parents=True)
+    (contracts / "annual-periods.yaml").write_text(
+        "metadata:\n  name: annual-periods\nschema:\n  table: gold.annual_periods\n"
+        "lineage:\n  sources:\n  - table: 'config: domain/sources/x.yaml'\n    relationship: configuration\n"
+    )
+    rows = [
+        {"output_table": "gold.annual_periods", "event_type": "START", "event_time": dt.datetime(2026, 12, 10),
+         "run_id": "r1", "input_tables": "[]"},
+        {"output_table": "gold.annual_periods", "event_type": "COMPLETE", "event_time": dt.datetime(2026, 12, 11),
+         "run_id": "r1", "input_tables": "[]", "row_count": 3},
+    ]
+    monkeypatch.setattr(lineage, "_read_lineage_arrow", lambda: _lineage_arrow(rows))
+    server = _server()
+    monkeypatch.setattr(server, "attach_governance", lambda payload, table: payload, raising=False)
+    out = server._handle_get_lineage({"table": "gold.annual_periods"})
+    assert out["input_tables"] == [] and out["input_tables_recorded"] is False
+    assert "No input tables are recorded" in out["note"]
+    assert out["declared_sources"] == [{"table": "config: domain/sources/x.yaml", "relationship": "configuration"}]
 
 
 def test_parse_inputs_tolerates_empty_and_bad_values():

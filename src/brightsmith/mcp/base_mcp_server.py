@@ -524,6 +524,15 @@ class BaseMCPServer:
                         "dq_total": latest.get("dq_rules_total"),
                     },
                     "input_tables": input_tables,
+                    # Runtime events record only the tables a write read. A table built from
+                    # config records none, so say so and give what its contract declares.
+                    "input_tables_recorded": bool(input_tables),
+                    **({} if input_tables else {
+                        "note": ("No input tables are recorded for this table's writes. It was built "
+                                 "from configuration or its writer passed no inputs; see "
+                                 "declared_sources from its data contract."),
+                        "declared_sources": _declared_sources(table_name),
+                    }),
                     "last_write": None if last_write is None else {
                         "run_id": last_write.get("run_id"),
                         "event_time": str(last_write.get("event_time", "")),
@@ -1080,8 +1089,8 @@ def _parse_inputs(raw) -> list:
         return []
 
 
-def _owning_spec(table_name: str) -> str | None:
-    """The spec named by the table's data contract (metadata.spec), as a spec name."""
+def _contract_doc(table_name: str) -> dict:
+    """The parsed data contract for ``table_name``, or {} when there is none or it is unreadable."""
     import yaml
 
     from brightsmith.infra.contract import list_contracts
@@ -1090,13 +1099,25 @@ def _owning_spec(table_name: str) -> str | None:
         if c.get("table") != table_name:
             continue
         try:
-            spec = ((yaml.safe_load(Path(c["path"]).read_text()) or {}).get("metadata") or {}).get("spec")
-        except (OSError, yaml.YAMLError, AttributeError):
-            # An unreadable contract names no owner; the caller falls back to rule readers.
-            logger.debug("get_data_quality: contract %s unreadable", c.get("path"), exc_info=True)
-            return None
-        return Path(spec).stem if spec else None
-    return None
+            doc = yaml.safe_load(Path(c["path"]).read_text())
+        except (OSError, yaml.YAMLError):
+            # An unreadable contract declares nothing; callers fall back to other evidence.
+            logger.debug("contract %s unreadable", c.get("path"), exc_info=True)
+            return {}
+        return doc if isinstance(doc, dict) else {}
+    return {}
+
+
+def _owning_spec(table_name: str) -> str | None:
+    """The spec named by the table's data contract (metadata.spec), as a spec name."""
+    spec = (_contract_doc(table_name).get("metadata") or {}).get("spec")
+    return Path(spec).stem if spec else None
+
+
+def _declared_sources(table_name: str) -> list[dict]:
+    """The sources the table's contract declares under lineage.sources (tables or config files)."""
+    sources = (_contract_doc(table_name).get("lineage") or {}).get("sources") or []
+    return [s for s in sources if isinstance(s, dict)]
 
 
 def _specs_with_rules_on(table_name: str) -> list[str]:
