@@ -472,12 +472,17 @@ class BaseMCPServer:
         if not DQ_SCORECARDS_DIR.exists():
             return {"table": table_name, "scorecard": "No scorecard found"}
         # Scorecards are per spec and named with hyphens (<spec>-scorecard.md); table names use
-        # underscores. First the specs whose DQ rules read the table, then a name match.
-        specs = _specs_with_rules_on(table_name)
+        # underscores. The spec that owns the table (its contract's metadata.spec) comes first:
+        # other specs' rules may read the table too, but their scorecards are about their own
+        # tables. Then the specs whose DQ rules read the table, then a name match.
+        readers = _specs_with_rules_on(table_name)
+        owner = _owning_spec(table_name)
+        specs = ([owner] if owner else []) + [s for s in readers if s != owner]
         for spec in specs:
             f = DQ_SCORECARDS_DIR / f"{spec}-scorecard.md"
             if f.exists():
-                return {"table": table_name, "spec": spec, "scorecard": f.read_text()}
+                return {"table": table_name, "spec": spec, "owned_by_spec": spec == owner,
+                        "also_checked_by": [s for s in readers if s != spec], "scorecard": f.read_text()}
         wanted = {table_name.replace(".", "-").replace("_", "-"), table_name.split(".")[-1].replace("_", "-")}
         for f in sorted(DQ_SCORECARDS_DIR.glob("*.md")):
             if any(w in f.stem.replace("_", "-") for w in wanted):
@@ -494,11 +499,13 @@ class BaseMCPServer:
             events = query_lineage_events(table_name, limit=20)
             if events:
                 latest = events[0]
-                # Inputs are recorded on a run's START event; COMPLETE carries the counts. Read
-                # them from the same run, falling back to the newest event that names inputs.
-                same_run = [e for e in events if e.get("run_id") == latest.get("run_id")]
+                # Inputs are recorded on a run's START event and the counts on COMPLETE, so both
+                # are queried (query_lineage_events returns one event type per call). Inputs come
+                # from the latest run's START, else the newest START that names any.
+                starts = query_lineage_events(table_name, event_type="START", limit=20)
+                same_run = [e for e in starts if e.get("run_id") == latest.get("run_id")]
                 input_tables = []
-                for e in same_run + events:
+                for e in same_run + starts:
                     found = _parse_inputs(e.get("input_tables"))
                     if found:
                         input_tables = found
@@ -520,7 +527,7 @@ class BaseMCPServer:
                     "last_write": None if last_write is None else {
                         "run_id": last_write.get("run_id"),
                         "event_time": str(last_write.get("event_time", "")),
-                        "row_count": last_write.get("row_count"),
+                        "rows_written": last_write.get("row_count"),
                         "snapshot_id": last_write.get("output_snapshot_id"),
                     },
                     "event_count": len(events),
@@ -1071,6 +1078,25 @@ def _parse_inputs(raw) -> list:
         return json.loads(raw) if isinstance(raw, str) else list(raw)
     except (json.JSONDecodeError, TypeError):
         return []
+
+
+def _owning_spec(table_name: str) -> str | None:
+    """The spec named by the table's data contract (metadata.spec), as a spec name."""
+    import yaml
+
+    from brightsmith.infra.contract import list_contracts
+
+    for c in list_contracts():
+        if c.get("table") != table_name:
+            continue
+        try:
+            spec = ((yaml.safe_load(Path(c["path"]).read_text()) or {}).get("metadata") or {}).get("spec")
+        except (OSError, yaml.YAMLError, AttributeError):
+            # An unreadable contract names no owner; the caller falls back to rule readers.
+            logger.debug("get_data_quality: contract %s unreadable", c.get("path"), exc_info=True)
+            return None
+        return Path(spec).stem if spec else None
+    return None
 
 
 def _specs_with_rules_on(table_name: str) -> list[str]:
