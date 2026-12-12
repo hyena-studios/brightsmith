@@ -1015,60 +1015,68 @@ class BaseMCPServer:
     def create_mcp_server(self):
         """Create and configure an MCP Server instance.
 
-        Returns a configured mcp.server.Server ready to run.
+        Returns a configured low-level ``mcp.server.Server`` ready to run. MCP
+        Python SDK 2.x: request handlers are passed to the constructor and
+        return typed result objects.
         """
         from mcp.server import Server
-        from mcp.types import Resource, TextContent, Tool
+        from mcp.types import (
+            CallToolResult,
+            ListResourcesResult,
+            ListToolsResult,
+            ReadResourceResult,
+            Resource,
+            TextContent,
+            TextResourceContents,
+            Tool,
+        )
 
-        server = Server(self.server_name)
         all_tools = self._all_tools()
         all_resources = self._all_resources()
         tool_handlers = {t.name: t.handler for t in all_tools}
+        tool_list = [Tool(name=t.name, description=t.description, input_schema=t.input_schema) for t in all_tools]
+        resource_list = [
+            Resource(uri=r.uri, name=r.name, description=r.description, mime_type=r.mime_type)
+            for r in all_resources
+        ]
 
-        @server.list_tools()
-        async def handle_list_tools():
-            return [
-                Tool(
-                    name=t.name,
-                    description=t.description,
-                    inputSchema=t.input_schema,
-                )
-                for t in all_tools
-            ]
+        def text_result(text: str, is_error: bool = False) -> CallToolResult:
+            return CallToolResult(content=[TextContent(type="text", text=text)], is_error=is_error)
 
-        @server.call_tool()
-        async def handle_call_tool(name: str, arguments: dict | None = None):
-            handler = tool_handlers.get(name)
+        async def handle_list_tools(ctx, params) -> ListToolsResult:
+            return ListToolsResult(tools=tool_list)
+
+        async def handle_call_tool(ctx, params) -> CallToolResult:
+            handler = tool_handlers.get(params.name)
             if not handler:
-                return [TextContent(type="text", text=json.dumps({"error": f"Unknown tool: {name}"}))]
+                return text_result(json.dumps({"error": f"Unknown tool: {params.name}"}), is_error=True)
             try:
-                result = handler(arguments or {})
-                text = result if isinstance(result, str) else json.dumps(result, default=str)
+                result = handler(params.arguments or {})
             except Exception as e:
-                text = json.dumps({"error": str(e)})
-            return [TextContent(type="text", text=text)]
+                logger.exception("MCP tool %s failed", params.name)
+                return text_result(json.dumps({"error": str(e)}), is_error=True)
+            return text_result(result if isinstance(result, str) else json.dumps(result, default=str))
 
-        @server.list_resources()
-        async def handle_list_resources():
-            return [
-                Resource(
-                    uri=r.uri,  # type: ignore[arg-type]  # mcp SDK wants AnyUrl; str is accepted at runtime
-                    name=r.name,
-                    description=r.description,
-                    mimeType=r.mime_type,
-                )
-                for r in all_resources
-            ]
+        async def handle_list_resources(ctx, params) -> ListResourcesResult:
+            return ListResourcesResult(resources=resource_list)
 
-        @server.read_resource()  # type: ignore[arg-type]  # mcp SDK handler is typed (AnyUrl)->...; str works at runtime
-        async def handle_read_resource(uri: str):
+        async def handle_read_resource(ctx, params) -> ReadResourceResult:
+            uri = str(params.uri)
             for r in all_resources:
-                if r.uri == str(uri):
-                    content = r.handler() if r.handler else ""
-                    return content
-            return f"Resource not found: {uri}"
+                if r.uri == uri:
+                    text = r.handler() if r.handler else ""
+                    return ReadResourceResult(contents=[TextResourceContents(uri=uri, mime_type=r.mime_type, text=text)])
+            return ReadResourceResult(
+                contents=[TextResourceContents(uri=uri, mime_type="text/plain", text=f"Resource not found: {uri}")]
+            )
 
-        return server
+        return Server(
+            self.server_name,
+            on_list_tools=handle_list_tools,
+            on_call_tool=handle_call_tool,
+            on_list_resources=handle_list_resources,
+            on_read_resource=handle_read_resource,
+        )
 
     async def serve(self) -> None:
         """Start the MCP server in stdio mode."""

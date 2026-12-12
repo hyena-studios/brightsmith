@@ -214,3 +214,58 @@ class TestGenuineErrorLogging:
             _load_server()
 
         assert not any("Could not load domain MCP server" in r.message for r in caplog.records)
+
+
+_STDIO_DOMAIN_SERVER = '''
+from brightsmith.mcp.base_mcp_server import BaseMCPServer, ToolDef
+
+
+class EchoServer(BaseMCPServer):
+    def get_tools(self):
+        return [ToolDef(name="echo", description="Echo the text argument.",
+                        input_schema={"type": "object", "properties": {"text": {"type": "string"}}},
+                        handler=lambda args: {"echo": args.get("text")})]
+'''
+
+
+class TestServeOverStdio:
+    """`python -m brightsmith.serve` answers a real MCP client over stdio.
+
+    Every other serve test calls Python functions directly. This one starts
+    the entry point as a subprocess, the way Claude Code or Claude Desktop
+    does, so an SDK incompatibility that crashes the server at startup fails
+    here (it did under mcp 2.x before create_mcp_server was ported).
+    """
+
+    def test_domain_server_lists_and_calls_tools_over_stdio(self, tmp_path):
+        import json
+        import sys
+
+        import anyio
+        from mcp import Client, StdioServerParameters
+
+        server_file = tmp_path / "src" / "mcp_server" / "echo_server.py"
+        server_file.parent.mkdir(parents=True)
+        server_file.write_text(_STDIO_DOMAIN_SERVER)
+        _write_manifest(tmp_path, mcp={"module": "src/mcp_server/echo_server.py", "class": "EchoServer"})
+
+        params = StdioServerParameters(
+            command=sys.executable,
+            args=["-m", "brightsmith.serve"],
+            cwd=str(tmp_path),
+            env={"BRIGHTSMITH_PROJECT_ROOT": str(tmp_path)},
+        )
+
+        async def run():
+            with anyio.fail_after(60):
+                async with Client(params) as client:
+                    names = [t.name for t in (await client.list_tools()).tools]
+                    result = await client.call_tool("echo", {"text": "hello"})
+                    return names, result
+
+        names, result = anyio.run(run)
+
+        assert "echo" in names
+        assert "query_table" in names
+        assert not result.is_error
+        assert json.loads(result.content[0].text) == {"echo": "hello"}

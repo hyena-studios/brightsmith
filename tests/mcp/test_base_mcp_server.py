@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from brightsmith.mcp.base_mcp_server import BaseMCPServer, ResourceDef, ToolDef
@@ -292,11 +294,68 @@ class TestGroundingDocs:
 
 
 class TestMCPServerCreation:
-    def test_create_mcp_server(self, server):
-        """create_mcp_server should return an MCP Server instance."""
-        from mcp.server import Server
-        mcp_server = server.create_mcp_server()
-        assert isinstance(mcp_server, Server)
+    """The created server answers a real MCP client (in process, SDK 2.x).
+
+    The earlier test only checked isinstance(Server); it passed while the
+    server crashed on its first decorator under mcp 2.x.
+    """
+
+    def _session(self, server, body):
+        import anyio
+        from mcp import Client
+
+        async def run():
+            async with Client(server.create_mcp_server(), raise_exceptions=True) as client:
+                return await body(client)
+
+        return anyio.run(run)
+
+    def test_lists_domain_and_framework_tools(self, server):
+        async def body(client):
+            return [t.name for t in (await client.list_tools()).tools]
+
+        names = self._session(server, body)
+        assert "test_tool" in names
+        assert "query_table" in names
+
+    def test_call_tool_returns_handler_result(self, server):
+        async def body(client):
+            return await client.call_tool("test_tool", {"query": "revenue"})
+
+        result = self._session(server, body)
+        assert not result.is_error
+        assert json.loads(result.content[0].text) == {"result": "answer for revenue"}
+
+    def test_unknown_tool_is_an_error_result(self, server):
+        async def body(client):
+            return await client.call_tool("no_such_tool", {})
+
+        result = self._session(server, body)
+        assert result.is_error
+        assert "Unknown tool: no_such_tool" in result.content[0].text
+
+    def test_handler_exception_is_an_error_result(self, server, monkeypatch):
+        def boom(_args):
+            raise ValueError("table missing")
+
+        monkeypatch.setattr(server, "_handle_test", boom)
+
+        async def body(client):
+            return await client.call_tool("test_tool", {})
+
+        result = self._session(server, body)
+        assert result.is_error
+        assert json.loads(result.content[0].text) == {"error": "table missing"}
+
+    def test_lists_and_reads_resources(self, server):
+        async def body(client):
+            listed = [str(r.uri) for r in (await client.list_resources()).resources]
+            read = await client.read_resource("brightsmith://test-resource")
+            return listed, read
+
+        listed, read = self._session(server, body)
+        assert "brightsmith://test-resource" in listed
+        assert read.contents[0].text == "test content"
 
 
 class TestBaseClass:
