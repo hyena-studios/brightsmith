@@ -15,6 +15,7 @@ Brightsmith uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Limited Iceberg scans stop opening data files once they have enough rows, including when position deletes apply. Reads of common scalar columns convert straight from Arrow to Python dictionaries.
 - **An empty project no longer looks healthy.** With no zones registered (no `domain/manifest.yaml`, or no `pipeline:` steps), `python -m brightsmith.run` printed `Status: CONFIG_ERROR` with no reason, and `--zone bronze` reported `SUCCESS` (exit 0) having run nothing. Both now exit 4 and name the file to fix, on stderr, in the summary, and as `error` in `--output json`. A project that registers some zones still skips an unregistered one with a warning, as before.
 - **`setup init` writes a valid `pyproject.toml`.** The template's pytest `addopts` used `\'`, which is not a TOML escape, so `uv sync` failed on every freshly scaffolded project.
 - **`lineage verify` can pass.** `emit_complete` and `emit_fail` dropped `spec_reference` and `agent_id`, and verify finds a spec through them (a bronze job is `ingest:<source>`, never the spec name), so verify saw START events and no COMPLETE. Both now take and record them, the ingestor and `promote` pass them, and verify also pulls in every event of a matched run, so events written before this fix still count. The query is now parameterized.
