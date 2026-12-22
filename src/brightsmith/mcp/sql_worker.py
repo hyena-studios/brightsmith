@@ -104,6 +104,10 @@ def build_connection(
         con.execute("SET enable_progress_bar = false")
         con.execute("SET allowed_directories = []")
         con.execute("SET enable_external_access = false")
+        try:  # now() and timestamptz values must not show the machine's zone (needs ICU; absent, there is none)
+            con.execute("SET TimeZone = 'UTC'")
+        except duckdb.Error:
+            pass
         for ns in sorted({t.namespace for t in tables}):
             con.execute(f"CREATE SCHEMA IF NOT EXISTS {sql_identifier(ns)}")
         for t in tables:

@@ -295,13 +295,13 @@ class TestReadOnly:
             built.execute(form.format(meta=meta, data=data)).fetchall()
         assert "Permission Error" in str(exc.value) or "not in the catalog" in str(exc.value), str(exc.value)
 
-    def test_no_directory_is_open(self, project):
-        server = _server(project)
-        result = server._handle_query_sql({
-            "sql": "SELECT current_setting('allowed_directories'), current_setting('temp_directory'), "
-                   "current_setting('enable_external_access')"
-        })
-        assert result["rows"] == [[[], "", False]]
+    def test_no_directory_is_open(self, built):
+        # Read on the worker's own connection: query_sql refuses current_setting() itself (TestHostConfiguration).
+        row = built.execute(
+            "SELECT current_setting('allowed_directories'), current_setting('temp_directory'), "
+            "current_setting('enable_external_access')"
+        ).fetchone()
+        assert list(row) == [[], "", False]
 
     def test_no_table_sql_carries_a_path(self, project):
         _, warehouse, _ = project
@@ -430,12 +430,9 @@ class TestLimits:
         assert "too large to hold" in result["error"]
         assert server._sql_pager._held == {}
 
-    def test_connection_runs_with_limits(self, project):
-        server = _server(project)
-        result = server._handle_query_sql({
-            "sql": "SELECT current_setting('threads'), current_setting('memory_limit')"
-        })
-        threads, memory = result["rows"][0]
+    def test_connection_runs_with_limits(self, built):
+        # The worker's own connection, as query_sql refuses current_setting() (TestHostConfiguration).
+        threads, memory = built.execute("SELECT current_setting('threads'), current_setting('memory_limit')").fetchone()
         assert threads == sql_tool.QUERY_THREADS
         assert memory.endswith("GiB") and float(memory.split()[0]) < 2
 
@@ -740,6 +737,30 @@ class TestStatementShapes:
     def test_summarize_in_a_subquery_works(self, project):
         result = _server(project)._handle_query_sql({"sql": "SELECT column_name FROM (SUMMARIZE gold.widgets)"})
         assert sorted(r[0] for r in result["rows"]) == ["id", "name"]
+
+
+class TestHostConfiguration:
+    """SEC staff-engineer review of mcp-governed-sql-tool WP-4, finding 4: current_setting() read the host's
+    configuration (the OS user's home path, the machine's time zone) past the duckdb_settings() refusal."""
+
+    @pytest.mark.parametrize("sql", [
+        "SELECT current_setting('secret_directory')",
+        "SELECT current_setting('home_directory')",
+        "SELECT CURRENT_SETTING('TimeZone')",
+        "SELECT name FROM gold.widgets WHERE current_setting('threads') IS NOT NULL",
+        "WITH s AS (SELECT current_setting('temp_directory') AS d) SELECT d FROM s",
+        "SELECT list_transform(['secret_directory'], x -> current_setting(x))",
+        "SELECT getvariable('x')",
+    ])
+    def test_settings_and_variables_are_refused_by_name(self, project, sql):
+        result = _server(project)._handle_query_sql({"sql": sql})
+        assert "rows" not in result and result["error"].startswith("SQL rejected"), result
+        assert ".duckdb" not in str(result) and "/Users/" not in str(result)
+
+    def test_timestamps_are_in_utc_not_the_machines_zone(self, project, monkeypatch):
+        monkeypatch.setenv("TZ", "America/Chicago")  # a zone that is not UTC, inherited by the worker
+        result = _server(project)._handle_query_sql({"sql": "SELECT strftime(now(), '%z')"})
+        assert result["rows"] == [["+00"]], result
 
 
 _CHILD_PRELUDE = (

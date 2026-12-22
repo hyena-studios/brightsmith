@@ -89,13 +89,25 @@ or take raw pointers and crash the process on NULL (``pandas_scan``,
 too."""
 
 
+DENIED_SCALAR_FUNCTIONS = frozenset({
+    "current_setting", "getvariable", "getenv", "which_secret",
+})
+"""Scalar functions untrusted SQL may not call. They read the host's configuration
+rather than the served tables: ``current_setting('secret_directory')`` gives the
+OS user's home path and ``current_setting('TimeZone')`` the machine's zone, which
+the ``duckdb_settings()`` refusal alone does not stop (``getenv`` and
+``which_secret`` exist only in some builds; listed so a later DuckDB cannot add
+them back)."""
+
+
 def statement_problem(con: Any, sql: str, pointer_functions: frozenset[str]) -> str | None:
     """Why *sql* is refused, from DuckDB's own parse tree, or None.
 
     The statement is parsed with ``json_serialize_sql`` (parsed, not bound or
     run), so quoting, comments, case, CTEs, subqueries and lambdas do not hide
     a call. Refused: anything but exactly one statement, a table function not in
-    :data:`ALLOWED_TABLE_FUNCTIONS`, and any function that takes a pointer.
+    :data:`ALLOWED_TABLE_FUNCTIONS`, a function in :data:`DENIED_SCALAR_FUNCTIONS`,
+    and any function that takes a pointer.
     """
     import json
 
@@ -117,7 +129,7 @@ def statement_problem(con: Any, sql: str, pointer_functions: frozenset[str]) -> 
     table_functions: set[str] = set()
     all_functions: set[str] = set()
     _collect_functions(tree, table_functions, all_functions)
-    for name in sorted(all_functions & pointer_functions):
+    for name in sorted(all_functions & (pointer_functions | DENIED_SCALAR_FUNCTIONS)):
         return f"SQL rejected: {name}() is not available here."
     for name in sorted(table_functions - ALLOWED_TABLE_FUNCTIONS):
         return (

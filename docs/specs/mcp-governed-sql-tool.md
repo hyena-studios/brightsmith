@@ -299,3 +299,15 @@ connection-leak meta-tests pass.
 3. CHANGES REQUESTED: nested scalar subqueries hang the planner beyond the reach of an interrupt. Fixed by the worker process (decision 5).
 4. CHANGES REQUESTED: the worker wrote DuckDB's progress bar to the MCP stdout; a worker could outlive a killed server. Fixed, along with the non-blocking items: tool calls off the event loop, the kill cooldown, the `__main__` guard note.
 5. APPROVED. Two non-blocking points, both fixed: concurrent first use of a new catalog raced PyIceberg's table creation (`get_catalog` now locks; `tests/infra/test_catalog_concurrency.py` fails without the lock), and `agents/mcp-engineer.md` now says domain handlers run concurrently and must lock shared state.
+
+## Post-approval fix (2026-12-22)
+
+The SEC example's staff-engineer review of its adoption found that `current_setting()` read the host's
+configuration past the `duckdb_settings()` refusal: `current_setting('secret_directory')` gave the OS
+user's home path, and `current_setting('TimeZone')` the machine's zone. The user chose to fix it here
+before the next SEC spec. `statement_problem` now refuses `DENIED_SCALAR_FUNCTIONS` (`current_setting`,
+`getvariable`, `getenv`, `which_secret`) by name, wherever the parse tree has them, and the worker sets
+`TimeZone = 'UTC'`. Tests: `TestHostConfiguration` (seven statement shapes, and `now()` in UTC with the
+process zone forced elsewhere); both fail without the fix. The two tests that read the worker's
+settings through `query_sql` now read them on its connection directly. Ruff and pyright clean; 1262
+passed.
