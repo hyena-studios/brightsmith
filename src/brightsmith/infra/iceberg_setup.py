@@ -10,6 +10,7 @@ import datetime
 import logging
 import os
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -300,6 +301,9 @@ def _assert_table_not_relocated(
 # them yields a distinct catalog. Tests that reconfigure between cases should call
 # reset_catalog_cache().
 _CATALOG_CACHE: dict[tuple[str, str, str], SqlCatalog] = {}
+# Held while a catalog is created: the MCP server calls tools from threads, and
+# PyIceberg's first-use table creation races on a new SQLite catalog.
+_CATALOG_LOCK = threading.RLock()
 
 
 def reset_catalog_cache() -> None:
@@ -341,6 +345,14 @@ def get_catalog(warehouse_path: str | Path, catalog_path: str | Path) -> SqlCata
     cached = _CATALOG_CACHE.get(cache_key)
     if cached is not None:
         return cached
+    with _CATALOG_LOCK:
+        cached = _CATALOG_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+        return _create_catalog(warehouse_path, catalog_path, cache_key)
+
+
+def _create_catalog(warehouse_path: Path, catalog_path: Path, cache_key: tuple[str, str, str]) -> SqlCatalog:
 
     project_catalog = Path(config.CATALOG_PATH).resolve()
     if catalog_path != project_catalog:
@@ -430,8 +442,13 @@ def append_data(table: Table, records: list[dict], strict: bool = True) -> int:
             were meant to populate silently filled with ``None``). Pass
             ``strict=False`` for the legacy lax behaviour (extra keys ignored).
     """
+    from brightsmith.infra.governance_stamp import clear_dq
+
     arrow_table = records_to_arrow(table, records, strict=strict)
-    table.append(arrow_table)
+    table.refresh()  # so clear_dq sees a DQ status stamped since this table was loaded
+    with table.transaction() as tx:
+        tx.append(arrow_table)
+        clear_dq(tx, table)  # the last DQ run did not check these rows
     table.refresh()
     return list(table.snapshots())[-1].snapshot_id
 

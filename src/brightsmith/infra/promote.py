@@ -25,6 +25,7 @@ import pyarrow as pa
 from pyiceberg.expressions import In
 from pyiceberg.table import Table
 
+from brightsmith.infra.governance_stamp import clear_dq, stamp_contract
 from brightsmith.infra.iceberg_setup import _require_ids, records_to_arrow
 from brightsmith.infra.schema_docs import sync_table_docs
 
@@ -104,8 +105,10 @@ def promote(
         return _result(0, 0, 0, 0, None)
     _require_ids(records, id_field)
 
-    # Keep the schema's column docs in step with the table's data contract.
+    # Keep the schema's column docs and governance properties in step with the
+    # table's data contract.
     sync_table_docs(table)
+    stamp_contract(table)
 
     table_name = ".".join(table.name())
     excluded = FRAMEWORK_FIELDS | {id_field, *ignore_fields}
@@ -164,10 +167,12 @@ def promote(
         return _result(0, skipped, reported_conflicts, 0, None)
 
     arrow_rows = incoming.take(pa.array(write_idx, type=pa.int64()))
+    table.refresh()  # so clear_dq sees a DQ status stamped since this table was loaded
     with table.transaction() as tx:
         if replaced:
             tx.delete(_id_in(id_field, replaced))
         tx.append(arrow_rows)
+        clear_dq(tx, table)  # the last DQ run did not check these rows
     table.refresh()
     snapshot = table.current_snapshot()
     snapshot_id = snapshot.snapshot_id if snapshot else None

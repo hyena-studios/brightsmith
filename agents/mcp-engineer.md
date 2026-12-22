@@ -145,17 +145,89 @@ Because Brightsmith is domain-agnostic, MCP tools should be designed to:
 - Adapt tool descriptions to the domain vocabulary from the business glossary
 - Use `enrich_response()` instead of `attach_governance()` for the full intelligence layer pipeline
 
+### Fixed tools and SQL
+
+A domain server ships `query_sql` beside its fixed tools. Turn it on with
+`mcp: {sql_tool: true}` in `domain/manifest.yaml` (it is opt-in per domain), and
+narrow what it sees by overriding `served_sql_tables()`. In the SEC example's
+evaluation, read-only SQL over the governed gold tables, with their descriptions
+in the catalog, was the most accurate setup on five of six models. The fixed
+tools set a ceiling: a model can only answer what they were built to calculate.
+
+- **Fixed tools are the paved road.** They are for the common questions and for
+  small models, which did best with them. They carry formatting, caveats and
+  refusals.
+- **SQL is for everything else.** Do not tell the model to answer only with the
+  domain tools, in a tool description, the system prompt or a resource. The
+  framework's system prompt already says when to use which.
+- **When the server lists `query_sql`, every value a fixed tool refuses or
+  cannot compute must be reachable through SQL over the served tables.** When you design a fixed tool, list what it
+  refuses or leaves out and check each against the served tables.
+- **Descriptions come from the semantic model.** `query_sql` attaches each
+  table's and column's description from `governance/semantic-model.osi.yaml` as
+  catalog comments. Fix a wrong description in the data contract and regenerate
+  the model (`python -m brightsmith.infra.osi generate`), never in tool text.
+
+### Values with more than one basis
+
+Some values have more than one legitimate basis: split-adjusted or as filed,
+latest or as originally reported, fiscal or calendar period, reported or
+converted currency, nominal or inflation-adjusted. A question names one of
+them, and a model reports whichever figure the tool puts first.
+
+- **The tool takes the basis as an argument.** For example
+  `basis: latest | original`, `per_share_basis: split_adjusted | as_filed`, or
+  `units: nominal | inflation_adjusted`.
+- **Every response says which basis it returned**, in a field and in any notice
+  text, so the model never has to infer it.
+- **Never silently pick one as the headline.** When the caller does not name a
+  basis, either return each basis with equal prominence and its own label, or
+  use a default. Document the default in the argument's schema description; a
+  defaulted response names the default and says which argument value returns
+  the other basis. If it includes the other basis too, give it equal
+  prominence and its own label, never a nested side field.
+- **Label mixed answers; don't mix silently.** A series is on one basis
+  throughout. Where an answer unavoidably combines bases (entities with
+  different period definitions, say), label each value's basis and flag the
+  answer as mixed. Refuse only when the result would be meaningless, and then
+  follow "Refusals point somewhere".
+
+### Refusals point somewhere
+
+A refusal is a dead end for the model unless it says what to ask instead. A
+deliberate refusal (an approved rule that a value is withheld or not computed)
+is fine; a refusal the model cannot get past is not.
+
+- **A refusal of a value the data holds names the call that would answer
+  instead**: another tool, another argument value, or `query_sql` when the
+  server lists it. A refusal of a value the data does not hold says so
+  plainly, so the model does not go looking for it.
+- **If nothing reaches a value the data holds, close the gap**: add the
+  argument or the tool, or enable `mcp: {sql_tool: true}`. If it stays
+  unreachable on purpose, record the reason in `governance/audit-trail/` and
+  raise it in the spec before review.
+- **Say why in plain words**, so the model can tell the user, instead of
+  reporting "not available" for a value that exists. When the pointer is
+  `query_sql`, the reason still applies: the system prompt tells the model to
+  carry it into any answer it takes from SQL.
+
 ## Framework Tools & Running the Server
 
 `BaseMCPServer` always exposes these generic governance tools — domain tools add on top, they don't replace them:
 
 | Tool | Returns |
 |------|---------|
-| `query_table` | Rows from a governed Iceberg table (read-only SQL) |
+| `query_table` | Rows from a governed Iceberg table, by column-value filters |
+| `query_sql` | Read-only SQL over the served tables, paged 500 rows at a time. Opt-in: `mcp: {sql_tool: true}` |
 | `list_tables` | Available tables per zone |
 | `get_data_quality` | Latest DQ scorecard / scores for a table |
 | `get_lineage` | OpenLineage events for a table |
 | `get_contract` | The data contract for a table |
+| `get_semantic_model` | The OSI semantic model: column meanings, join columns, metrics |
+
+A domain server module must not start a server at import time: `query_sql` runs in a spawned worker that imports your modules again. Keep any start-up code under `if __name__ == "__main__":`.
+
+Tool handlers run concurrently, each on a worker thread. A handler that keeps a shared DuckDB connection, cache or other mutable state must guard it with a lock.
 
 Start the server (stdio) with:
 
@@ -164,6 +236,27 @@ python -m brightsmith.serve
 ```
 
 `serve` loads the domain server from `domain/manifest.yaml` (`mcp` config) if present, otherwise falls back to `BaseMCPServer` with the generic tools above.
+
+## Review checklist
+
+Before an MCP spec goes to @staff-engineer, check each domain tool:
+
+- [ ] **Basis.** Does any value this tool returns have more than one
+      legitimate basis? If so, is the basis an argument, does every response
+      name the basis it returned, is no basis silently made the headline, is
+      any default documented in the argument schema, does a defaulted response
+      say how to get the other basis, and is a mixed answer labelled as mixed?
+- [ ] **Refusals.** For each refusal or withheld value: is the value reachable
+      another way (another tool, another argument, `query_sql`), and does the
+      refusal text name that way? Or, if the data does not hold it, does the
+      refusal say so plainly?
+- [ ] **SQL reach** (when the server lists `query_sql`). Is every value the
+      tool refuses or cannot compute reachable through SQL over the served
+      tables? (See "Fixed tools and SQL".)
+- [ ] **No "domain tools only" wording** in tool descriptions, the system
+      prompt or resources.
+- [ ] **Tests with synthetic fixtures** cover each basis, each refusal and its
+      pointer.
 
 ## Scope Boundaries
 

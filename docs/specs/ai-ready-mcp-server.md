@@ -137,6 +137,8 @@ Every MCP server gets these tools for free (domain projects add domain-specific 
 | `get_data_quality` | Get DQ scorecard for a table | `{table}` |
 | `get_lineage` | Get lineage for a table | `{table}` |
 | `get_contract` | Get data contract for a table | `{table}` |
+| `get_semantic_model` | Get the OSI semantic model, or one dataset of it | `{table?}` |
+| `query_sql` | Read-only SQL over the served tables, descriptions in the catalog, 500 rows a page. Opt-in per domain: `mcp: {sql_tool: true}` (`mcp-governed-sql-tool.md`) | `{sql}` or `{cursor}` |
 
 ### 4. Standard Resources (Framework-Provided)
 

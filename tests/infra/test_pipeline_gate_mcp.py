@@ -30,7 +30,7 @@ def _write_eval(tmp_path, spec, cases):
     (d / f"{spec}-eval.json").write_text(json.dumps({"cases": cases}))
 
 
-def test_mcp_spec_passes_on_populated_gold_and_an_eval_set_without_an_mcp_namespace(tmp_path, restore_config):
+def test_mcp_spec_passes_on_populated_gold_and_an_eval_set_without_an_mcp_namespace(tmp_path, restore_config):  # noqa: F811
     restore_config.configure(project_root=tmp_path)
     _seed_warehouse(tmp_path, zone="gold")
     gate = _mcp_gate(tmp_path)
@@ -41,7 +41,7 @@ def test_mcp_spec_passes_on_populated_gold_and_an_eval_set_without_an_mcp_namesp
     assert valid, issues
 
 
-def test_mcp_spec_without_an_eval_set_fails(tmp_path, restore_config):
+def test_mcp_spec_without_an_eval_set_fails(tmp_path, restore_config):  # noqa: F811
     restore_config.configure(project_root=tmp_path)
     _seed_warehouse(tmp_path, zone="gold")
     gate = _mcp_gate(tmp_path)
@@ -51,7 +51,7 @@ def test_mcp_spec_without_an_eval_set_fails(tmp_path, restore_config):
     assert any("Eval set missing" in i for i in issues)
 
 
-def test_mcp_spec_with_an_empty_eval_set_fails(tmp_path, restore_config):
+def test_mcp_spec_with_an_empty_eval_set_fails(tmp_path, restore_config):  # noqa: F811
     restore_config.configure(project_root=tmp_path)
     _seed_warehouse(tmp_path, zone="gold")
     gate = _mcp_gate(tmp_path)
@@ -62,7 +62,7 @@ def test_mcp_spec_with_an_empty_eval_set_fails(tmp_path, restore_config):
     assert any("no cases" in i for i in issues)
 
 
-def test_mcp_spec_fails_when_gold_is_not_populated(tmp_path, restore_config):
+def test_mcp_spec_fails_when_gold_is_not_populated(tmp_path, restore_config):  # noqa: F811
     restore_config.configure(project_root=tmp_path)
     _seed_warehouse(tmp_path, zone="silver")
     gate = _mcp_gate(tmp_path)

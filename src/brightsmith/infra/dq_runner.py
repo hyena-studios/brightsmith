@@ -460,8 +460,13 @@ def _register_iceberg_views(
     table_refs: list[tuple[str, str]],
     catalog,
     shadow: bool = False,
+    snapshots: dict[tuple[str, str], int | None] | None = None,
 ) -> list[str]:
     """Register Iceberg tables as DuckDB views using iceberg_scan().
+
+    When *snapshots* is given, each table's snapshot id (the data its view
+    reads) is recorded in it, so a real run can stamp its DQ status only on a
+    table that has not changed since.
 
     Uses DuckDB's native iceberg_scan() with the table's metadata_location
     so DuckDB reads directly from Iceberg data files. This enables predicate
@@ -479,6 +484,9 @@ def _register_iceberg_views(
         try:
             iceberg_table = catalog.load_table(f"{catalog_ns}.{tbl}")
             metadata_path = iceberg_table.metadata_location
+            if snapshots is not None:
+                current = iceberg_table.current_snapshot()
+                snapshots[(ns, tbl)] = current.snapshot_id if current else None
             con.execute(
                 f"CREATE VIEW {view_name} AS "
                 f"SELECT * FROM iceberg_scan('{metadata_path}')"
@@ -638,14 +646,16 @@ def _run_rules(
         con.install_extension("iceberg")
         con.load_extension("iceberg")
         unloadable: dict[tuple[str, str], str] = {}
+        read_snapshots: dict[tuple[str, str], int | None] = {}
         for ref in all_table_refs:
             try:
-                _register_iceberg_views(con, [ref], catalog, shadow=shadow)
+                _register_iceberg_views(con, [ref], catalog, shadow=shadow, snapshots=read_snapshots)
             except RuntimeError as e:
                 unloadable[ref] = str(e)
 
         # Execute each rule
         results = []
+        results_by_table: dict[tuple[str, str], list[dict]] = {}
         for rule in sql_rules:
             table_refs = _rule_table_refs(rule["sql"], known)
             missing = [unloadable[ref] for ref in table_refs if ref in unloadable]
@@ -657,6 +667,8 @@ def _run_rules(
             rule_copy = {**rule, "sql": rewritten_sql}
             result = execute_sql_rule(rule_copy, con)
             results.append(result)
+            for ref in table_refs:
+                results_by_table.setdefault(ref, []).append(result)
     finally:
         con.close()
 
@@ -683,8 +695,35 @@ def _run_rules(
     # copies and proves nothing about the rule on real data.
     if not shadow:
         run_result["activated"] = _activate_executed_rules(results, run_id)
+        run_result["stamped"] = _stamp_dq_status(catalog, run_result, results_by_table, read_snapshots)
 
     return run_result
+
+
+def _stamp_dq_status(
+    catalog,
+    run_result: dict,
+    results_by_table: dict[tuple[str, str], list[dict]],
+    read_snapshots: dict[tuple[str, str], int | None],
+) -> list[str]:
+    """Stamp each checked table with this real run's DQ status (spec
+    governance-stamped-tables, decision 2). Governance tables are not stamped,
+    and a table that changed while the run read it is skipped. Returns the
+    tables stamped."""
+    from brightsmith.infra.governance_stamp import dq_properties, stamp_dq
+    from brightsmith.infra.zones import GOVERNANCE_NAMESPACES
+
+    stamped: list[str] = []
+    for (ns, tbl), table_results in sorted(results_by_table.items()):
+        if ns in GOVERNANCE_NAMESPACES or (ns, tbl) not in read_snapshots:
+            continue
+        checked = read_snapshots[(ns, tbl)]
+        wanted = dq_properties(
+            run_result["run_id"], run_result["executed_at"], run_result.get("spec"), checked, table_results
+        )
+        if stamp_dq(catalog.load_table(f"{ns}.{tbl}"), wanted, checked):
+            stamped.append(f"{ns}.{tbl}")
+    return stamped
 
 
 def _activate_executed_rules(results: list[dict], run_id: str) -> list[str]:

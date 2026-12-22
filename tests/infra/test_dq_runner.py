@@ -831,7 +831,11 @@ class TestRuleLifecycleGate:
         assert self._run(lifecycle_env)["activated"] == []
         assert self._status(lifecycle_env) == "approved"
 
-    def test_shadow_run_does_not_activate(self, lifecycle_env):
+    def test_shadow_run_does_not_activate(self, lifecycle_env, tmp_path, monkeypatch):
+        # A shadow run takes the project's shadow-run slot under
+        # PROJECT_ROOT/data; keep it out of the repo's own data/ folder.
+        import brightsmith.config as cfg
+        monkeypatch.setattr(cfg, "PROJECT_ROOT", tmp_path)
         from pyiceberg.schema import Schema
         from pyiceberg.types import NestedField, StringType
 

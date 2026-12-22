@@ -53,12 +53,15 @@ def contract_descriptions(
 ) -> dict[str, str]:
     """Column name → description from a table's data contract. Empty if it has no contract.
 
+    Each description ends with the column's governance flags, such as
+    ``[CDE] [PII] [term: BT-014]`` (spec governance-stamped-tables, decision 4).
+
     A contract that exists but cannot be parsed raises: its descriptions would
     otherwise vanish from the schema without a word.
     """
-    from brightsmith.infra.contract import _to_contract_name, load_contract
+    from brightsmith.infra.governance_stamp import table_contract, with_flags
 
-    contract = load_contract(_to_contract_name(table_name), contracts_dir=contracts_dir)
+    contract = table_contract(table_name, contracts_dir=contracts_dir)
     if not contract:
         return {}
     if glossary is None:
@@ -69,7 +72,7 @@ def contract_descriptions(
     out: dict[str, str] = {}
     for column in columns:
         name = column.get("name")
-        text = describe_column(column, glossary).strip()
+        text = with_flags(describe_column(column, glossary), column)
         if name and text:
             out[name] = text
     return out

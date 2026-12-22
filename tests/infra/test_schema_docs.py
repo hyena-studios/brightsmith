@@ -70,7 +70,9 @@ def test_promote_writes_contract_and_glossary_descriptions_into_schema(project):
 
     docs = _docs(table)
     assert docs["entity"] == "Company ticker."
-    assert docs["revenue"] == "Total revenue recognised."
+    # The glossary's definition, then the column's governance flags (spec
+    # governance-stamped-tables, decision 4).
+    assert docs["revenue"] == "Total revenue recognised. [term: BT-038]"
     assert docs["record_id"] is None  # no description anywhere: left alone
 
 

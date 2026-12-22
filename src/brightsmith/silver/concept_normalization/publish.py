@@ -24,6 +24,7 @@ from pyiceberg.schema import Schema
 from pyiceberg.table import Table
 from pyiceberg.types import DoubleType, IntegerType, NestedField, StringType
 
+from brightsmith.infra.governance_stamp import clear_dq
 from brightsmith.infra.iceberg_setup import add_missing_columns, get_or_create_table, records_to_arrow
 from brightsmith.infra.schema_docs import apply_column_docs
 from brightsmith.silver.concept_normalization.normalize import ConceptNormalizer
@@ -97,10 +98,13 @@ def publish_concept_map(normalizer: ConceptNormalizer, catalog: Catalog) -> Tabl
         table.refresh()
 
     data: pa.Table = records_to_arrow(table, rows)
-    if table.current_snapshot() is None:
-        table.append(data)
-    else:
-        table.overwrite(data)
+    table.refresh()  # so clear_dq sees a DQ status stamped since this table was loaded
+    with table.transaction() as tx:
+        if table.current_snapshot() is None:
+            tx.append(data)
+        else:
+            tx.overwrite(data)
+        clear_dq(tx, table)  # the last DQ run did not check these rows
     table.refresh()
     logger.info("Published %d concept mapping rules to %s.%s", len(rows), NAMESPACE, TABLE)
     return table
