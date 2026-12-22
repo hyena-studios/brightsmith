@@ -186,8 +186,12 @@ def evaluate_threshold(raw_result: Any, threshold_expr: str) -> tuple[bool, str]
 
     if target_type == "result_count":
         actual = int(raw_result) if raw_result is not None else 0
+    elif raw_result is None:
+        # NULL is not 0: an aggregate over no rows is NULL, so treating it as 0 let a rule over a
+        # missing file or an empty table pass. A value threshold with no value fails.
+        return False, f"result is NULL, threshold={target_type} {operator} {threshold_value}"
     else:
-        actual = float(raw_result) if raw_result is not None else 0.0
+        actual = float(raw_result)
 
     ops = {
         "=": lambda a, b: a == b,
@@ -392,6 +396,31 @@ def _rewrite_sql(sql: str, table_refs: list[tuple[str, str]]) -> str:
     return "".join(out)
 
 
+_FILE_READ_RE = re.compile(
+    r"\b(read_text|read_blob|read_json|read_json_auto|read_json_objects|read_csv|read_csv_auto|read_parquet)"
+    r"\s*\(\s*'((?:[^']|'')+)'\s*[,)]", re.IGNORECASE)
+
+
+def missing_rule_files(sql: str, root: Path | None = None) -> list[str]:
+    """The files a rule reads by literal path that do not exist.
+
+    DuckDB's read_text and read_json return no rows for a missing path instead of
+    raising, so a rule that counts mismatches in a file it cannot find returns 0
+    and passes. A glob (``*``, ``?``, ``[``) may legitimately match nothing and is
+    not checked. Relative paths resolve against *root*, default the working
+    directory, as DuckDB resolves them.
+    """
+    base = root or Path.cwd()
+    out = []
+    for _, literal in _FILE_READ_RE.findall(sql):
+        path = literal.replace("''", "'")
+        if any(c in path for c in "*?[") or "://" in path:
+            continue
+        if not (Path(path) if Path(path).is_absolute() else base / path).exists():
+            out.append(path)
+    return sorted(set(out))
+
+
 def execute_sql_rule(rule: dict, con: duckdb.DuckDBPyConnection) -> dict:
     """Execute a single SQL-based DQ rule.
 
@@ -407,16 +436,25 @@ def execute_sql_rule(rule: dict, con: duckdb.DuckDBPyConnection) -> dict:
     threshold = rule["threshold"]
     start = time.monotonic()
 
+    missing = missing_rule_files(sql)
+    if missing:
+        return _errored_result(rule, f"file not found: {', '.join(missing)} (a rule over a missing file fails)",
+                               int((time.monotonic() - start) * 1000))
     try:
         result = con.execute(sql).fetchall()
 
         # Determine raw_value based on threshold type
         if "result_count" in threshold:
             raw_value = len(result)
+            passed, detail = evaluate_threshold(raw_value, threshold)
+        elif not result:
+            # A value threshold needs a value. No row is not 0: it is how a rule over a missing file
+            # (DuckDB's read_text returns no rows) or an empty table would otherwise pass.
+            raw_value = None
+            passed, detail = False, "no result row: the rule's query returned nothing to compare"
         else:
-            raw_value = result[0][0] if result else 0
-
-        passed, detail = evaluate_threshold(raw_value, threshold)
+            raw_value = result[0][0]
+            passed, detail = evaluate_threshold(raw_value, threshold)
         elapsed = int((time.monotonic() - start) * 1000)
 
         return {
