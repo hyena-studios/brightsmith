@@ -30,6 +30,7 @@ Usage:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -43,6 +44,9 @@ from pyiceberg.exceptions import NoSuchTableError
 
 from brightsmith.infra.iceberg_setup import get_catalog, list_catalog_table_locations
 from brightsmith.infra.zones import GOVERNANCE_NAMESPACES
+from brightsmith.mcp import sql_tool as _sqlt
+from brightsmith.mcp.sql_tool import ResultPager, SQLToolError, load_descriptions
+from brightsmith.mcp.sql_worker import Limits, ServedTable, SQLWorker, WorkerError
 
 logger = logging.getLogger(__name__)
 
@@ -217,6 +221,10 @@ class BaseMCPServer:
         formatter: Optional value formatter for response enrichment.
         anomaly_checker: Optional anomaly checker for response enrichment.
         system_prompt: Optional system prompt builder.
+        sql_tool: Whether to list the ``query_sql`` tool. ``None`` (the
+            default) reads ``sql_tool`` from the manifest's top-level ``mcp:``
+            block, which is off unless set to ``true`` (user decision 1 of
+            docs/specs/mcp-governed-sql-tool.md: opt-in per domain).
     """
 
     def __init__(
@@ -228,6 +236,7 @@ class BaseMCPServer:
         formatter: Any | None = None,
         anomaly_checker: Any | None = None,
         system_prompt: Any | None = None,
+        sql_tool: bool | None = None,
     ):
         self.warehouse_path = Path(warehouse_path)
         self.catalog_path = Path(catalog_path)
@@ -248,9 +257,21 @@ class BaseMCPServer:
         self._table_locations_seen: dict[tuple[str, str], str] | None = None
         self._query_lock = threading.RLock()
 
+        # --- query_sql (docs/specs/mcp-governed-sql-tool.md) ---
+        # Untrusted SQL runs in a worker process holding in-memory copies of
+        # the served tables only (see sql_worker). Its own lock: a slow query
+        # never waits on, or blocks, query_iceberg. Reloaded when a served
+        # table or the semantic model changes; results are paged by cursor.
+        self._sql_tool = sql_tool
+        self._sql_lock = threading.Lock()
+        self._sql_worker = SQLWorker()
+        self._sql_seen: tuple | None = None
+        self._sql_pager = ResultPager()
+
     @property
     def catalog(self):
         if self._catalog is None:
+            # get_catalog is thread-safe; at worst two threads assign the same cached instance.
             self._catalog = get_catalog(self.warehouse_path, self.catalog_path)
         return self._catalog
 
@@ -276,6 +297,10 @@ class BaseMCPServer:
 
     def _all_tools(self) -> list[ToolDef]:
         """Combine framework tools with domain tools."""
+        return self._framework_tools() + self.get_tools()
+
+    def _framework_tools(self) -> list[ToolDef]:
+        """The tools every server gets, ``query_sql`` included when enabled."""
         framework_tools = [
             ToolDef(
                 name="query_table",
@@ -324,7 +349,11 @@ class BaseMCPServer:
             ),
             ToolDef(
                 name="get_contract",
-                description="Get data contract for a table",
+                description=(
+                    "Get data contract for a table: columns, grain, owner, version, and why each column "
+                    "is or is not a CDE or PII. The flags themselves are also on the table, as "
+                    "brightsmith.* table properties and at the end of each column's description."
+                ),
                 input_schema={
                     "type": "object",
                     "properties": {
@@ -337,10 +366,9 @@ class BaseMCPServer:
             ToolDef(
                 name="get_semantic_model",
                 description=(
-                    "Get the OSI semantic model: datasets, primary keys, field "
-                    "descriptions/synonyms, relationships (join columns), and metric "
-                    "definitions. Call this BEFORE writing queries to learn correct "
-                    "join keys, column meanings, and metric expressions. Pass 'table' "
+                    "Get the OSI semantic model: datasets, primary keys, column "
+                    "meanings and synonyms, relationships with their join columns, and "
+                    "metric definitions. Pass 'table' "
                     "to get just that dataset plus its relationships and the model's "
                     "metrics (omits the full domain-context instructions)."
                 ),
@@ -356,7 +384,198 @@ class BaseMCPServer:
                 handler=self._handle_get_semantic_model,
             ),
         ]
-        return framework_tools + self.get_tools()
+        if self.sql_tool_enabled():
+            framework_tools.insert(1, self._query_sql_tool())
+        return framework_tools
+
+    # --- query_sql: read-only SQL over the served tables ---
+
+    def sql_tool_enabled(self) -> bool:
+        """Whether ``query_sql`` is listed: the constructor's ``sql_tool``, else
+        the manifest's ``mcp.sql_tool`` (off when absent). A value that is not
+        a boolean raises rather than being read as on or off."""
+        if self._sql_tool is not None:
+            return self._sql_tool
+        from brightsmith.domain_loader import load_manifest
+
+        try:
+            manifest = load_manifest()
+        except FileNotFoundError:
+            return False
+        value = (manifest.mcp or {}).get("sql_tool", False)
+        if not isinstance(value, bool):
+            raise ValueError(f"domain/manifest.yaml: mcp.sql_tool must be true or false, not {value!r}")
+        return value
+
+    def served_sql_tables(self) -> list[str] | None:
+        """The tables ``query_sql`` can see, as ``namespace.table``.
+
+        ``None`` (the default) means every table in the ``gold`` namespace.
+        A domain server that serves fewer tables overrides this; a table outside
+        the served namespaces raises.
+        """
+        return None
+
+    def _served_sql_set(self, current: dict[tuple[str, str], str]) -> set[tuple[str, str]]:
+        names = self.served_sql_tables()
+        if names is None:
+            return {key for key in current if key[0] == "gold"}
+        served: set[tuple[str, str]] = set()
+        for name in names:
+            parts = str(name).split(".")
+            if len(parts) != 2 or not all(_IDENT_RE.match(p) for p in parts):
+                raise ValueError(f"served_sql_tables: {name!r} is not a namespace.table name")
+            if parts[0] not in SERVED_NAMESPACES:
+                raise ValueError(f"served_sql_tables: {name} is not in a served namespace")
+            if (parts[0], parts[1]) not in current:
+                logger.warning("query_sql: served table %s is not in the catalog", name)
+                continue
+            served.add((parts[0], parts[1]))
+        return served
+
+    @staticmethod
+    def _semantic_model_path() -> Path:
+        from brightsmith.config import PROJECT_ROOT
+
+        return PROJECT_ROOT / "governance" / "semantic-model.osi.yaml"
+
+    def _query_sql_tool(self) -> ToolDef:
+        """The ``query_sql`` definition. Its description lists the served tables."""
+        current = list_catalog_table_locations(self.catalog_path)
+        tables = sorted(f"{ns}.{tbl}" for ns, tbl in self._served_sql_set(current))
+        problem = None
+        try:
+            descriptions = load_descriptions(self._semantic_model_path())
+        except SQLToolError as e:
+            logger.warning("query_sql: %s", e)
+            descriptions, problem = {}, str(e)
+        lines = [
+            "Run one read-only DuckDB SQL statement (SELECT, WITH, DESCRIBE or SHOW) over the served "
+            "tables. Tables are named <zone>.<table>, for example `SELECT * FROM gold.<table> LIMIT 5`, "
+            "and nothing can be written.",
+            "",
+        ]
+        if problem:
+            lines.append(f"query_sql is unavailable until the semantic model is fixed: {problem}")
+        elif descriptions:
+            lines.append(
+                "Each table's and column's description is in the catalog: "
+                "`SELECT table_name, column_name, comment FROM duckdb_columns() WHERE schema_name = 'gold'`, "
+                "and `duckdb_tables()` for tables. A column's comment ends with its governance flags: "
+                "`[CDE]` (critical data element), `[PII]` (personal data) and `[term: <id>]` (its business "
+                "glossary term). `get_semantic_model` gives join keys and metric definitions."
+            )
+        else:
+            lines.append(
+                "No descriptions are attached: the semantic model has not been generated "
+                "(python -m brightsmith.infra.osi generate)."
+            )
+        lines += [
+            "",
+            f"The result is columns, rows ({_sqlt.PAGE_SIZE} a page), row_count (all rows), offset and "
+            "next_cursor. When next_cursor is set, call again with only `cursor` set to it for the next page. "
+            f"A query is stopped after {_sqlt.QUERY_TIMEOUT_SECONDS:.0f} seconds. PIVOT is not supported "
+            "(use conditional aggregation); for column statistics use `SELECT * FROM (SUMMARIZE gold.<table>)`.",
+            "",
+            "Tables:",
+        ]
+        for table in tables:
+            text = descriptions[table].description if table in descriptions else ""
+            lines.append(f"- {table}" + (f": {text}" if text else ""))
+        if not tables:
+            lines.append("- (none yet)")
+        return ToolDef(
+            name="query_sql",
+            description="\n".join(lines),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "sql": {"type": "string", "description": "One read-only SQL statement"},
+                    "cursor": {
+                        "type": "string",
+                        "description": "next_cursor from a previous page; give it instead of sql",
+                    },
+                },
+            },
+            handler=self._handle_query_sql,
+        )
+
+    def _handle_query_sql(self, input_dict: dict) -> dict:
+        """Run untrusted SQL over the served tables, or return the next page of a result."""
+        sql = input_dict.get("sql")
+        cursor = input_dict.get("cursor")
+        if cursor and sql:
+            return {"error": "Give either sql or cursor, not both."}
+        if cursor:
+            return self._sql_pager.page(str(cursor))
+        if not isinstance(sql, str) or not sql.strip():
+            return {"error": "SQL rejected: empty statement."}
+
+        rejection = _validate_read_only_sql(sql)
+        if rejection is not None:
+            logger.warning("query_sql rejected SQL: %s", rejection)
+            return {"error": rejection}
+
+        with self._sql_lock:
+            wait = self._sql_worker.cooldown_remaining()
+            if wait > 0:
+                return {
+                    "error": (
+                        "query_sql is paused: several recent statements ran past the time limit and had to be "
+                        f"stopped. Try again in {wait:.0f} seconds with a simpler query."
+                    )
+                }
+            try:
+                self._ensure_sql_worker()
+            except (SQLToolError, WorkerError) as e:
+                return {"error": f"query_sql is unavailable: {e}"}
+            result = self._sql_worker.query(
+                sql,
+                Limits(
+                    timeout_seconds=_sqlt.QUERY_TIMEOUT_SECONDS,
+                    max_result_bytes=_sqlt.MAX_RESULT_BYTES,
+                    fetch_batch_rows=_sqlt._FETCH_BATCH_ROWS,
+                ),
+            )
+        if "error" in result:
+            logger.warning("query_sql: %s", result["error"])
+            return {"error": result["error"]}
+        return self._sql_pager.first_page(result["table"])
+
+    def _ensure_sql_worker(self) -> None:
+        """Make sure the worker is running and holds the current served tables.
+
+        Reloaded when a served table's location or the semantic model changed,
+        or when the worker is not running (it was killed at a deadline, or
+        crashed). A DQ run, lineage write or bronze load elsewhere in the
+        catalog does not reload it. Raises SQLToolError for an unreadable
+        semantic model and WorkerError when the worker cannot load.
+        """
+        current = list_catalog_table_locations(self.catalog_path)
+        served = self._served_sql_set(current)
+        osi_path = self._semantic_model_path()
+        stat = osi_path.stat() if osi_path.exists() else None
+        seen = (
+            sorted((key, current[key]) for key in served),
+            (stat.st_mtime_ns, stat.st_size) if stat else None,
+        )
+        if self._sql_worker.alive and seen == self._sql_seen:
+            return
+        self._sql_seen = None
+        descriptions = load_descriptions(osi_path)
+        loaded, _ = self._load_trusted_tables(current, served.__contains__)
+        tables = [
+            ServedTable(ns, tbl, iceberg_table.metadata_location, descriptions.get(f"{ns}.{tbl}"))
+            for (ns, tbl), iceberg_table in loaded
+        ]
+        for problem in self._sql_worker.load(tables, _sqlt.QUERY_MEMORY_BYTES, _sqlt.QUERY_THREADS):
+            logger.warning("query_sql: not serving %s", problem)
+        self._sql_seen = seen
+
+    def _close_sql_connection(self) -> None:
+        """Stop the query_sql worker (teardown, or a forced reload)."""
+        self._sql_seen = None
+        self._sql_worker.close()
 
     # --- Framework-provided resources ---
 
@@ -694,9 +913,11 @@ class BaseMCPServer:
             if self._query_con is not None and current == self._table_locations_seen:
                 return self._query_con
 
-            self.close_query_connection()
+            self.close_query_connection(keep_sql=True)
 
+            # No progress bar: it prints to stdout, which is the MCP stream.
             con = duckdb.connect()
+            con.execute("SET enable_progress_bar = false")
             con.install_extension("iceberg")
             con.load_extension("iceberg")
 
@@ -707,28 +928,10 @@ class BaseMCPServer:
             # the served tables' own directories are opened: the warehouse root
             # also holds bronze and silver, which `iceberg_scan`, `read_parquet`
             # or `glob` would otherwise reach by path.
-            loaded_tables: list[tuple[str, str, Any]] = []
-            allowed_roots: set[str] = set()
-            for ns, tbl in current:
-                if ns not in SERVED_NAMESPACES:
-                    continue  # bronze/silver and anything else: never a view
-                full_id = f"{ns}.{tbl}"
-                try:
-                    iceberg_table = self.catalog.load_table(full_id)
-                    table_root = self._trusted_table_root(iceberg_table.metadata_location)
-                    if table_root is None:
-                        logger.warning(
-                            "query_iceberg: not serving %s: its metadata (%s) is outside the data and "
-                            "governance warehouses",
-                            full_id, iceberg_table.metadata_location,
-                        )
-                        continue
-                    allowed_roots.add(table_root)
-                    loaded_tables.append((full_id, f"{ns}_{tbl}", iceberg_table))
-                except (OSError, NoSuchTableError) as e:
-                    # Missing metadata file, or a catalog row dropped between
-                    # listing and loading: that one table is not queryable.
-                    logger.warning("query_iceberg: skipping view for %s: %s", full_id, e)
+            loaded, allowed_roots = self._load_trusted_tables(
+                current, lambda key: key[0] in SERVED_NAMESPACES  # bronze/silver: never a view
+            )
+            loaded_tables = [(f"{ns}.{tbl}", f"{ns}_{tbl}", t) for (ns, tbl), t in loaded]
 
             # `iceberg_scan()` views are lazy: the file reads they need happen
             # when the view is *queried*, not when it is created. A blanket
@@ -777,6 +980,37 @@ class BaseMCPServer:
             self._table_locations_seen = current
             return con
 
+    def _load_trusted_tables(
+        self, current: dict[tuple[str, str], str], include: Any
+    ) -> tuple[list[tuple[tuple[str, str], Any]], set[str]]:
+        """Load the catalog tables *include* accepts, through the guarded
+        ``catalog.load_table`` path, keeping only those inside a trusted
+        warehouse. Returns the loaded tables and their directories, the only
+        ones a query connection opens to DuckDB."""
+        loaded: list[tuple[tuple[str, str], Any]] = []
+        allowed_roots: set[str] = set()
+        for key in current:
+            if not include(key):
+                continue
+            full_id = f"{key[0]}.{key[1]}"
+            try:
+                iceberg_table = self.catalog.load_table(full_id)
+                table_root = self._trusted_table_root(iceberg_table.metadata_location)
+                if table_root is None:
+                    logger.warning(
+                        "query_iceberg: not serving %s: its metadata (%s) is outside the data and "
+                        "governance warehouses",
+                        full_id, iceberg_table.metadata_location,
+                    )
+                    continue
+                allowed_roots.add(table_root)
+                loaded.append((key, iceberg_table))
+            except (OSError, NoSuchTableError) as e:
+                # Missing metadata file, or a catalog row dropped between
+                # listing and loading: that one table is not queryable.
+                logger.warning("query_iceberg: skipping view for %s: %s", full_id, e)
+        return loaded, allowed_roots
+
     def _trusted_table_root(self, metadata_location: str) -> str | None:
         """The table directory to open to DuckDB, or None if it is not trusted.
 
@@ -795,15 +1029,19 @@ class BaseMCPServer:
                 return str(table_root)
         return None
 
-    def close_query_connection(self) -> None:
+    def close_query_connection(self, *, keep_sql: bool = False) -> None:
         """Close and drop the cached persistent query connection, if any.
 
         Idempotent — safe to call with no connection open. Called
         automatically by ``__del__`` so a forgotten close doesn't leak a
         DuckDB connection (see tests/infra/test_no_unclosed_connections.py);
         domain projects managing an explicit server shutdown may also call it
-        directly.
+        directly. The ``query_sql`` connection is closed too, unless
+        ``keep_sql`` (the ``query_iceberg`` refresh path, which must not drop
+        the served-table copies).
         """
+        if not keep_sql:
+            self._close_sql_connection()
         con = self._query_con
         self._query_con = None
         self._view_registry = {}
@@ -821,7 +1059,8 @@ class BaseMCPServer:
         # getattr guard: if __init__ raised before _query_con was set (e.g. a
         # subclass failing in its own __init__ before calling super()),
         # __del__ must not itself raise an AttributeError during finalization.
-        if getattr(self, "_query_con", None) is not None:
+        worker = getattr(self, "_sql_worker", None)
+        if getattr(self, "_query_con", None) is not None or (worker is not None and worker.alive):
             self.close_query_connection()
 
     def query_iceberg_simple(
@@ -1051,7 +1290,8 @@ class BaseMCPServer:
             if not handler:
                 return text_result(json.dumps({"error": f"Unknown tool: {params.name}"}), is_error=True)
             try:
-                result = handler(params.arguments or {})
+                # Off the event loop, so one slow tool call does not stall the others.
+                result = await asyncio.to_thread(handler, params.arguments or {})
             except Exception as e:
                 logger.exception("MCP tool %s failed", params.name)
                 return text_result(json.dumps({"error": str(e)}), is_error=True)

@@ -58,8 +58,8 @@ Model artifacts are stored in `governance/models/` as `[spec-name]-conceptual.md
 
 If `governance/domain-context.md` contains a "Canonical Concept Map" section with status CONFIRMED or PROPOSED:
 
-1. @primary-agent generates concept mapping config files in `domain/concept-mappings/` from the domain context's concept map
-2. @primary-agent creates a `silver.concept_map` table using `ConceptNormalizer` that maps raw classification codes to canonical business concepts
+1. @primary-agent generates concept mapping config files in `domain/concept-mappings/` (JSON, the only format the framework reads) from the domain context's concept map, and declares the folder as `concept_mappings` in `domain/manifest.yaml`
+2. @primary-agent publishes the map to the warehouse with `python -m brightsmith.silver.concept_normalization.publish`, which writes `silver.concept_map` (one row per rule, every column documented in the schema). Do not build this table by hand; re-run the publish whenever the JSON changes
 3. The concept map table becomes a dimension that joins to the silver zone fact table (e.g., `silver.financial_facts` or equivalent)
 4. @dq-rule-writer writes coverage rules: what % of raw codes map to a canonical concept? (P1 rule, threshold from EDA)
 5. Unmapped codes are preserved in the base table (no data loss) but flagged
@@ -84,3 +84,4 @@ This step is SKIPPABLE only if the @principal-data-architect explicitly approves
 - Data contracts are machine-readable YAML with schema, quality, lineage, and consumer sections. Verify with `python3 -m brightsmith.infra.contract verify {name}`.
 - Breaking schema changes (column removed/renamed/type changed/grain changed) require a major version bump. Non-breaking changes (column added) require minor bump.
 - Contract lifecycle: DRAFT (generated) → ACTIVE (staff-engineer approved) → DEPRECATED (superseded). Active contracts are enforced on every pipeline run.
+- Every promote copies the contract onto the table: each column's description (ending with its `[CDE] [PII] [term: …]` flags) into the Iceberg schema, and the owner, contract version and per-column flags into `brightsmith.*` table properties. A real DQ run adds `brightsmith.dq.*`; new data clears it. That status is the latest real run's verdict (`brightsmith.dq.spec` says which spec's rules), so a pass from one spec does not mean another spec's P0 rules on the same table pass. These are copies for readers who open the table without the governance files: edit the contract, never the properties, and re-promote or run `python -m brightsmith.infra.governance_stamp sync` to refresh them.

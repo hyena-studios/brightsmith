@@ -186,8 +186,12 @@ def evaluate_threshold(raw_result: Any, threshold_expr: str) -> tuple[bool, str]
 
     if target_type == "result_count":
         actual = int(raw_result) if raw_result is not None else 0
+    elif raw_result is None:
+        # NULL is not 0: an aggregate over no rows is NULL, so treating it as 0 let a rule over a
+        # missing file or an empty table pass. A value threshold with no value fails.
+        return False, f"result is NULL, threshold={target_type} {operator} {threshold_value}"
     else:
-        actual = float(raw_result) if raw_result is not None else 0.0
+        actual = float(raw_result)
 
     ops = {
         "=": lambda a, b: a == b,
@@ -392,6 +396,31 @@ def _rewrite_sql(sql: str, table_refs: list[tuple[str, str]]) -> str:
     return "".join(out)
 
 
+_FILE_READ_RE = re.compile(
+    r"\b(read_text|read_blob|read_json|read_json_auto|read_json_objects|read_csv|read_csv_auto|read_parquet)"
+    r"\s*\(\s*'((?:[^']|'')+)'\s*[,)]", re.IGNORECASE)
+
+
+def missing_rule_files(sql: str, root: Path | None = None) -> list[str]:
+    """The files a rule reads by literal path that do not exist.
+
+    DuckDB's read_text and read_json return no rows for a missing path instead of
+    raising, so a rule that counts mismatches in a file it cannot find returns 0
+    and passes. A glob (``*``, ``?``, ``[``) may legitimately match nothing and is
+    not checked. Relative paths resolve against *root*, default the working
+    directory, as DuckDB resolves them.
+    """
+    base = root or Path.cwd()
+    out = []
+    for _, literal in _FILE_READ_RE.findall(sql):
+        path = literal.replace("''", "'")
+        if any(c in path for c in "*?[") or "://" in path:
+            continue
+        if not (Path(path) if Path(path).is_absolute() else base / path).exists():
+            out.append(path)
+    return sorted(set(out))
+
+
 def execute_sql_rule(rule: dict, con: duckdb.DuckDBPyConnection) -> dict:
     """Execute a single SQL-based DQ rule.
 
@@ -407,16 +436,25 @@ def execute_sql_rule(rule: dict, con: duckdb.DuckDBPyConnection) -> dict:
     threshold = rule["threshold"]
     start = time.monotonic()
 
+    missing = missing_rule_files(sql)
+    if missing:
+        return _errored_result(rule, f"file not found: {', '.join(missing)} (a rule over a missing file fails)",
+                               int((time.monotonic() - start) * 1000))
     try:
         result = con.execute(sql).fetchall()
 
         # Determine raw_value based on threshold type
         if "result_count" in threshold:
             raw_value = len(result)
+            passed, detail = evaluate_threshold(raw_value, threshold)
+        elif not result:
+            # A value threshold needs a value. No row is not 0: it is how a rule over a missing file
+            # (DuckDB's read_text returns no rows) or an empty table would otherwise pass.
+            raw_value = None
+            passed, detail = False, "no result row: the rule's query returned nothing to compare"
         else:
-            raw_value = result[0][0] if result else 0
-
-        passed, detail = evaluate_threshold(raw_value, threshold)
+            raw_value = result[0][0]
+            passed, detail = evaluate_threshold(raw_value, threshold)
         elapsed = int((time.monotonic() - start) * 1000)
 
         return {
@@ -460,8 +498,13 @@ def _register_iceberg_views(
     table_refs: list[tuple[str, str]],
     catalog,
     shadow: bool = False,
+    snapshots: dict[tuple[str, str], int | None] | None = None,
 ) -> list[str]:
     """Register Iceberg tables as DuckDB views using iceberg_scan().
+
+    When *snapshots* is given, each table's snapshot id (the data its view
+    reads) is recorded in it, so a real run can stamp its DQ status only on a
+    table that has not changed since.
 
     Uses DuckDB's native iceberg_scan() with the table's metadata_location
     so DuckDB reads directly from Iceberg data files. This enables predicate
@@ -479,6 +522,9 @@ def _register_iceberg_views(
         try:
             iceberg_table = catalog.load_table(f"{catalog_ns}.{tbl}")
             metadata_path = iceberg_table.metadata_location
+            if snapshots is not None:
+                current = iceberg_table.current_snapshot()
+                snapshots[(ns, tbl)] = current.snapshot_id if current else None
             con.execute(
                 f"CREATE VIEW {view_name} AS "
                 f"SELECT * FROM iceberg_scan('{metadata_path}')"
@@ -638,14 +684,16 @@ def _run_rules(
         con.install_extension("iceberg")
         con.load_extension("iceberg")
         unloadable: dict[tuple[str, str], str] = {}
+        read_snapshots: dict[tuple[str, str], int | None] = {}
         for ref in all_table_refs:
             try:
-                _register_iceberg_views(con, [ref], catalog, shadow=shadow)
+                _register_iceberg_views(con, [ref], catalog, shadow=shadow, snapshots=read_snapshots)
             except RuntimeError as e:
                 unloadable[ref] = str(e)
 
         # Execute each rule
         results = []
+        results_by_table: dict[tuple[str, str], list[dict]] = {}
         for rule in sql_rules:
             table_refs = _rule_table_refs(rule["sql"], known)
             missing = [unloadable[ref] for ref in table_refs if ref in unloadable]
@@ -657,6 +705,8 @@ def _run_rules(
             rule_copy = {**rule, "sql": rewritten_sql}
             result = execute_sql_rule(rule_copy, con)
             results.append(result)
+            for ref in table_refs:
+                results_by_table.setdefault(ref, []).append(result)
     finally:
         con.close()
 
@@ -683,8 +733,35 @@ def _run_rules(
     # copies and proves nothing about the rule on real data.
     if not shadow:
         run_result["activated"] = _activate_executed_rules(results, run_id)
+        run_result["stamped"] = _stamp_dq_status(catalog, run_result, results_by_table, read_snapshots)
 
     return run_result
+
+
+def _stamp_dq_status(
+    catalog,
+    run_result: dict,
+    results_by_table: dict[tuple[str, str], list[dict]],
+    read_snapshots: dict[tuple[str, str], int | None],
+) -> list[str]:
+    """Stamp each checked table with this real run's DQ status (spec
+    governance-stamped-tables, decision 2). Governance tables are not stamped,
+    and a table that changed while the run read it is skipped. Returns the
+    tables stamped."""
+    from brightsmith.infra.governance_stamp import dq_properties, stamp_dq
+    from brightsmith.infra.zones import GOVERNANCE_NAMESPACES
+
+    stamped: list[str] = []
+    for (ns, tbl), table_results in sorted(results_by_table.items()):
+        if ns in GOVERNANCE_NAMESPACES or (ns, tbl) not in read_snapshots:
+            continue
+        checked = read_snapshots[(ns, tbl)]
+        wanted = dq_properties(
+            run_result["run_id"], run_result["executed_at"], run_result.get("spec"), checked, table_results
+        )
+        if stamp_dq(catalog.load_table(f"{ns}.{tbl}"), wanted, checked):
+            stamped.append(f"{ns}.{tbl}")
+    return stamped
 
 
 def _activate_executed_rules(results: list[dict], run_id: str) -> list[str]:

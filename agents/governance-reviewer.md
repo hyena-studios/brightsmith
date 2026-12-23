@@ -83,6 +83,7 @@ After implementation, verify every applicable item:
 - [ ] **CDE/PII Tags:** New or modified fields have `is_cde`/`is_pii` flags set in their data contracts at `governance/data-contracts/`
 - [ ] **Data Dictionary:** New or modified fields have entries in `governance/data-dictionary.json`
 - [ ] **Data Contracts:** Gold zone tables have data contracts
+- [ ] **Governance Stamp:** Each contracted table's `brightsmith.*` properties match its contract (owner, contract version, `column.<name>.cde`/`.pii`/`.term`). `python -m brightsmith.infra.governance_stamp sync --check` changes nothing and exits 0 when they do; exit 1 lists the drift. A `brightsmith.dq.status` counts only while its `brightsmith.dq.snapshot_id` is the table's current snapshot, and it is the latest real run's verdict (`brightsmith.dq.spec` names which spec), not a summary of every spec: check `dq_runner results --spec <spec>` for this spec's own run. The contract, not the table, is what you review: the stamp is a copy.
 - [ ] **Audit Trail:** Agent decision logs exist in `governance/audit-trail/` for this spec
 - [ ] **Schema Changes:** Any schema changes match what the spec defined and the approved physical model
 - [ ] **Data Models (Silver/Gold only):** All three model stages exist in `governance/models/` and physical model matches implementation

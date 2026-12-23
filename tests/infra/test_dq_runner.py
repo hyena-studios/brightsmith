@@ -64,8 +64,15 @@ class TestEvaluateThreshold:
         passed, _ = evaluate_threshold(25.0, "result >= 25.0")
         assert passed is True
 
-    def test_none_raw_result_treated_as_zero(self):
-        passed, _ = evaluate_threshold(None, "result = 0")
+    def test_null_result_fails_a_value_threshold(self):
+        """NULL is not 0: an aggregate over no rows is NULL, which let a rule over a missing file pass
+        (SEC example, mcp-per-share-split-basis dq-rule-writer)."""
+        for threshold in ("result = 0", "result <= 0", "result >= 0"):
+            passed, detail = evaluate_threshold(None, threshold)
+            assert passed is False and "NULL" in detail, threshold
+
+    def test_null_row_count_is_still_zero(self):
+        passed, _ = evaluate_threshold(None, "result_count = 0")
         assert passed is True
 
     def test_threshold_with_suffix_stripped(self):
@@ -371,6 +378,45 @@ class TestExecuteSqlRule:
         result = execute_sql_rule(rule, con_with_data)
         assert result["passed"] is True  # no duplicates
         assert result["raw_value"] == 0
+
+    def test_no_result_row_fails_a_value_threshold(self, con_with_data):
+        """A query that returns no row has no value to compare; it used to score 0 and pass."""
+        rule = {"rule_id": "TEST-NOROW", "sql": "SELECT 0 WHERE false", "threshold": "result = 0", "spec": "test"}
+        result = execute_sql_rule(rule, con_with_data)
+        assert result["passed"] is False and result["raw_value"] is None
+
+    def test_rule_over_a_missing_file_fails(self, con_with_data, tmp_path):
+        """DuckDB's read_text returns no rows for a missing path; a rule counting mismatches in it must fail."""
+        missing = tmp_path / "absent.json"
+        for sql in (f"SELECT sum(length(content)) - sum(length(content)) FROM read_text('{missing}')",
+                    f"SELECT (SELECT 0 FROM read_text('{missing}'))"):
+            result = execute_sql_rule({"rule_id": "TEST-MISSING", "sql": sql, "threshold": "result = 0",
+                                       "spec": "test"}, con_with_data)
+            assert result["passed"] is False, sql
+
+    def test_count_over_a_missing_file_fails_before_running(self, con_with_data, tmp_path):
+        """count(*) over a missing file is 0, a real value, so the threshold alone cannot catch it: the
+        runner checks the file exists first (SEC example: seven active rules passed with their file gone)."""
+        missing = tmp_path / "absent.json"
+        rule = {"rule_id": "TEST-COUNT", "spec": "test", "threshold": "result = 0",
+                "sql": f"WITH doc AS (SELECT content FROM read_text('{missing}')) SELECT count(*) FROM doc WHERE false"}
+        result = execute_sql_rule(rule, con_with_data)
+        assert result["passed"] is False and "file not found" in result["error"] and str(missing) in result["error"]
+        missing.write_text("{}")
+        assert execute_sql_rule(rule, con_with_data)["passed"] is True
+
+    def test_missing_rule_files_reads_literals_only(self, tmp_path):
+        from brightsmith.infra.dq_runner import missing_rule_files
+
+        (tmp_path / "here.json").write_text("{}")
+        sql = ("SELECT * FROM read_text('here.json'), READ_JSON( 'gone.json'), read_csv('logs/*.csv'), "
+               "read_text('it''s gone.txt') WHERE x = 'read_text(''not-a-call.json'')'")
+        assert missing_rule_files(sql, root=tmp_path) == ["gone.json", "it's gone.txt"]
+
+    def test_null_value_threshold_with_rows_present_fails(self, con_with_data):
+        rule = {"rule_id": "TEST-NULL", "sql": "SELECT max(value) FROM silver_financial_facts WHERE value < 0",
+                "threshold": "result = 0", "spec": "test"}
+        assert execute_sql_rule(rule, con_with_data)["passed"] is False
 
     def test_sql_error_captured(self, con_with_data):
         rule = {
@@ -831,7 +877,11 @@ class TestRuleLifecycleGate:
         assert self._run(lifecycle_env)["activated"] == []
         assert self._status(lifecycle_env) == "approved"
 
-    def test_shadow_run_does_not_activate(self, lifecycle_env):
+    def test_shadow_run_does_not_activate(self, lifecycle_env, tmp_path, monkeypatch):
+        # A shadow run takes the project's shadow-run slot under
+        # PROJECT_ROOT/data; keep it out of the repo's own data/ folder.
+        import brightsmith.config as cfg
+        monkeypatch.setattr(cfg, "PROJECT_ROOT", tmp_path)
         from pyiceberg.schema import Schema
         from pyiceberg.types import NestedField, StringType
 
