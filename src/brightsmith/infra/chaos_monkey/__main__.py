@@ -61,21 +61,18 @@ def _cmd_inject(args) -> None:
     from brightsmith.infra.chaos_monkey.guard import ShadowRunRefused, shadow_run_slot
     from brightsmith.infra.chaos_monkey.injector import ChaosInjector, InjectionConfig
     from brightsmith.infra.chaos_monkey.safety import SHADOW_PREFIX, SafetyGate
-    from brightsmith.infra.iceberg_setup import get_catalog, read_with_duckdb
+    from brightsmith.infra.iceberg_setup import get_catalog
 
     ns, tbl = args.table.split(".")
-    # Safety and resource checks come before the table is read: reading it is
-    # what costs the memory.
+    # Safety and resource checks come before the table is read. The table is
+    # streamed in batches, never loaded into Python whole.
     SafetyGate.check(f"{SHADOW_PREFIX}{ns}")
     try:
         with shadow_run_slot(f"chaos inject {args.table}"):
             catalog = get_catalog(WAREHOUSE_PATH, CATALOG_PATH)
-            source = catalog.load_table(args.table)
-            records = read_with_duckdb(source)
-
             injection_config = InjectionConfig(rate=args.rate, seed=args.seed)
             injector = ChaosInjector(catalog, injection_config)
-            _, manifest = injector.inject(ns, tbl, records)
+            manifest = injector.inject_table(ns, tbl)
     except ShadowRunRefused as exc:
         print(str(exc), file=sys.stderr)
         sys.exit(1)

@@ -1,8 +1,9 @@
 """Resource guard for shadow (chaos monkey) runs.
 
-A chaos cycle copies a table into memory, corrupts it, writes a shadow table
-and runs every DQ rule against it. Run several at once and a laptop runs out of
-memory: an agent once improvised a harness that ran six cycles in parallel over
+A chaos cycle copies a table, corrupts it, writes a shadow table and runs every
+DQ rule against it. The CLI streams the table in batches (``inject_table``), but
+``inject(records)`` and the DQ run still cost memory in proportion to the table.
+Run several at once and a laptop runs out of memory: an agent once improvised a harness that ran six cycles in parallel over
 a 139k-row table, about a dozen Python processes at 3-4 GB each, and took the
 machine down twice.
 
@@ -66,7 +67,7 @@ def check_memory(what: str) -> None:
     if free < floor:
         raise ShadowRunRefused(
             f"{what} refused: {free} MB of memory available, below the {floor} MB floor. "
-            "A chaos cycle holds a full copy of the table in memory. Close other work or "
+            "A chaos cycle needs memory for the table's largest data file and its DQ run. Close other work or "
             "wait for other runs to finish, then retry. (Floor: BRIGHTSMITH_CHAOS_MIN_FREE_MB.)"
         )
 
@@ -114,7 +115,7 @@ def shadow_run_slot(what: str) -> Iterator[None]:
             raise ShadowRunRefused(
                 f"{what} refused: another shadow run is in progress ({holder}). "
                 "Chaos cycles run one at a time: wait for it to finish. Never run "
-                "cycles in parallel; each holds a full copy of the table in memory."
+                "cycles in parallel; each needs its own memory for the copy and its DQ run."
             ) from None
         handle.seek(0)
         handle.truncate()

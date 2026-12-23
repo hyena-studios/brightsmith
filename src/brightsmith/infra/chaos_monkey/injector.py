@@ -7,12 +7,14 @@ to a shadow namespace and applies corruptions at a configurable rate.
 
 from __future__ import annotations
 
+import os
 import random
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any
 
+import pyarrow as pa
 from pyiceberg.schema import Schema
 from pyiceberg.types import (
     BooleanType,
@@ -242,30 +244,10 @@ class ChaosInjector:
         )
 
         # Apply corruptions
-        corrupted = []
-        for i, record in enumerate(records):
-            row = dict(record)  # copy
-            if i in corrupt_indices:
-                n_cols = self.rng.randint(1, min(self.config.max_corruptions_per_row, len(corruptible)))
-                targets = self.rng.sample(corruptible, n_cols)
-                for col in targets:
-                    if col.corruption_fn is None:  # corruptible_columns filters these out; guard for the type checker
-                        continue
-                    original = row.get(col.name)
-                    corrupted_val, strategy = col.corruption_fn(original, self.rng)
-                    # Skip null injection on required fields to avoid schema violations
-                    if col.required and corrupted_val is None:
-                        continue
-                    manifest.add_corruption(CorruptionRecord(
-                        row_index=i,
-                        column=col.name,
-                        original_value=str(original),
-                        corrupted_value=str(corrupted_val),
-                        strategy=strategy,
-                        dimension=_strategy_to_dimension(strategy),
-                    ))
-                    row[col.name] = corrupted_val
-            corrupted.append(row)
+        corrupted = [
+            self._corrupt_row(i, record, corruptible, corrupt_indices, manifest)
+            for i, record in enumerate(records)
+        ]
 
         # Write to shadow table
         shadow_table = get_or_create_table(
@@ -275,6 +257,181 @@ class ChaosInjector:
             append_data(shadow_table, corrupted)
 
         return corrupted, manifest
+
+    def inject_table(
+        self,
+        source_namespace: str,
+        source_table: str,
+        batch_rows: int | None = None,
+        write_rows: int = 250_000,
+    ) -> ChaosManifest:
+        """Inject corruptions into a shadow copy of a table, reading and writing in batches.
+
+        The streaming form of ``inject``: the source is read one data file at a time, and at
+        most ``batch_rows`` rows are held as Python objects at a time. Memory is bounded by the
+        largest data file (PyIceberg holds one file's batches in Arrow at once) plus up to
+        ``write_rows`` corrupted rows in Arrow, not by the table's size. The same seed corrupts
+        the same rows as ``inject`` given the table's rows in scan order. The shadow rows are
+        written in one transaction, in appends of about ``write_rows`` rows.
+
+        Args:
+            source_namespace: Original table namespace (e.g., 'silver').
+            source_table: Original table name (e.g., 'financial_facts').
+            batch_rows: Rows converted to Python per batch; default from
+                ``BRIGHTSMITH_CHAOS_BATCH_ROWS`` (10,000).
+            write_rows: Corrupted rows buffered in Arrow per append to the shadow table
+                (250,000). Each append is an Iceberg snapshot, and many snapshots in one
+                transaction slow the commit badly, so small batches are buffered.
+
+        Returns:
+            The manifest documenting every corruption.
+
+        Raises:
+            ShadowRunRefused: another shadow run holds the project's slot, or free memory
+                is below the floor (see ``guard``).
+        """
+        from brightsmith.infra.chaos_monkey.guard import shadow_run_slot
+
+        SafetyGate.check(f"{SHADOW_PREFIX}{source_namespace}")
+        with shadow_run_slot(f"chaos inject {source_namespace}.{source_table}"):
+            return self._inject_table(
+                source_namespace, source_table,
+                default_batch_rows() if batch_rows is None else batch_rows, write_rows)
+
+    def _inject_table(
+        self, source_namespace: str, source_table: str, batch_rows: int, write_rows: int,
+    ) -> ChaosManifest:
+        from brightsmith.infra.governance_stamp import clear_dq
+        from brightsmith.infra.iceberg_setup import records_to_arrow
+
+        if batch_rows < 1:
+            raise ValueError(f"batch_rows must be at least 1, got {batch_rows}")
+        if write_rows < 1:
+            raise ValueError(f"write_rows must be at least 1, got {write_rows}")
+        shadow_ns = f"{SHADOW_PREFIX}{source_namespace}"
+        source = self.catalog.load_table(f"{source_namespace}.{source_table}")
+        corruptible = SchemaIntrospector(source.schema()).corruptible_columns
+        if not corruptible:
+            raise ValueError(f"No corruptible columns found in {source_namespace}.{source_table}")
+
+        # Same draws, in the same order, as _inject: the row count first, then per row.
+        total = _row_count(source)
+        n_corrupt = max(1, int(total * self.config.rate))
+        corrupt_indices = set(self.rng.sample(range(total), min(n_corrupt, total)))
+        manifest = ChaosManifest(
+            source_table=f"{source_namespace}.{source_table}",
+            shadow_table=f"{shadow_ns}.{source_table}",
+            total_rows=total,
+            corruption_rate=self.config.rate,
+            seed=self.config.seed,
+        )
+        if total == 0:
+            # inject() with no records writes nothing; it still creates the shadow table.
+            get_or_create_table(self.catalog, shadow_ns, source_table, source.schema())
+            return manifest
+
+        shadow_table = get_or_create_table(self.catalog, shadow_ns, source_table, source.schema())
+        shadow_table.refresh()  # so clear_dq sees a DQ status stamped since this table was loaded
+        i = 0
+        pending: list = []  # corrupted batches in Arrow, waiting for one append
+        pending_rows = 0
+        with shadow_table.transaction() as tx:
+            for rows in _python_batches(source, batch_rows):
+                corrupted = [
+                    self._corrupt_row(i + j, record, corruptible, corrupt_indices, manifest)
+                    for j, record in enumerate(rows)
+                ]
+                i += len(rows)
+                pending.append(records_to_arrow(shadow_table, corrupted))
+                pending_rows += len(corrupted)
+                del rows, corrupted
+                if pending_rows >= write_rows:
+                    tx.append(pa.concat_tables(pending))
+                    pending, pending_rows = [], 0
+            if pending:
+                tx.append(pa.concat_tables(pending))
+            clear_dq(tx, shadow_table)  # the last DQ run did not check these rows
+        shadow_table.refresh()
+        return manifest
+
+    def _corrupt_row(
+        self,
+        i: int,
+        record: dict,
+        corruptible: list[ColumnProfile],
+        corrupt_indices: set[int],
+        manifest: ChaosManifest,
+    ) -> dict:
+        row = dict(record)  # copy
+        if i not in corrupt_indices:
+            return row
+        n_cols = self.rng.randint(1, min(self.config.max_corruptions_per_row, len(corruptible)))
+        targets = self.rng.sample(corruptible, n_cols)
+        for col in targets:
+            if col.corruption_fn is None:  # corruptible_columns filters these out; guard for the type checker
+                continue
+            original = row.get(col.name)
+            corrupted_val, strategy = col.corruption_fn(original, self.rng)
+            # Skip null injection on required fields to avoid schema violations
+            if col.required and corrupted_val is None:
+                continue
+            manifest.add_corruption(CorruptionRecord(
+                row_index=i,
+                column=col.name,
+                original_value=str(original),
+                corrupted_value=str(corrupted_val),
+                strategy=strategy,
+                dimension=_strategy_to_dimension(strategy),
+            ))
+            row[col.name] = corrupted_val
+        return row
+
+
+DEFAULT_BATCH_ROWS = 10_000
+
+
+def default_batch_rows() -> int:
+    """Rows converted to Python per batch, from BRIGHTSMITH_CHAOS_BATCH_ROWS (default 10,000)."""
+    raw = os.environ.get("BRIGHTSMITH_CHAOS_BATCH_ROWS", "")
+    if not raw:
+        return DEFAULT_BATCH_ROWS
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError(f"BRIGHTSMITH_CHAOS_BATCH_ROWS must be a whole number, got {raw!r}") from None
+    if value < 1:
+        raise ValueError(f"BRIGHTSMITH_CHAOS_BATCH_ROWS must be at least 1, got {value}")
+    return value
+
+
+def _row_count(table) -> int:
+    """The table's live row count: the planned files' record counts, or a counting pass
+    over the batches when any file carries deletes (record counts would overstate it)."""
+    tasks = list(table.scan().plan_files())
+    if not any(task.delete_files for task in tasks):
+        return sum(task.file.record_count for task in tasks)
+    return sum(batch.num_rows for batch in _arrow_batches(table))
+
+
+def _arrow_batches(table) -> Iterator:
+    """The table's record batches in scan order, one data file at a time.
+
+    PyIceberg's own batch reader schedules every file at once, so its memory grows with
+    the table; reading task by task keeps one file's batches in flight.
+    """
+    from pyiceberg.io.pyarrow import ArrowScan
+
+    scan = table.scan()
+    for task in scan.plan_files():
+        reader = ArrowScan(scan.table_metadata, scan.io, scan.projection(), scan.row_filter, scan.case_sensitive)
+        yield from reader.to_record_batches([task])
+
+
+def _python_batches(table, batch_rows: int) -> Iterator[list[dict]]:
+    """The table's rows in scan order, as lists of at most ``batch_rows`` dicts."""
+    for batch in _arrow_batches(table):
+        for offset in range(0, batch.num_rows, batch_rows):
+            yield batch.slice(offset, batch_rows).to_pylist()
 
 
 def _strategy_to_dimension(strategy: str) -> str:

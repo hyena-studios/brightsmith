@@ -59,7 +59,7 @@ Every run MUST violate all 10:
 
 ## Resource Rules — NON-NEGOTIABLE
 
-Each cycle holds a full copy of the table in memory. Running cycles at once has crashed a laptop (six parallel cycles over a 139k-row table: a dozen Python processes at 3-4 GB each).
+The CLI's inject streams the table in batches, but every cycle still needs real memory, and a harness that calls the Python API with a loaded table holds all of it. Running cycles at once has crashed a laptop (six parallel cycles over a 139k-row table: a dozen Python processes at 3-4 GB each).
 
 1. **Use only the CLI below.** Never write your own harness, script or loop in Python to inject, copy tables or run rules. Never import the chaos monkey or `dq_runner` to drive them yourself, and never load a table into Python yourself.
 2. **One cycle at a time, one step at a time.** Run inject, then `dq_runner run --shadow`, then reconcile, each to completion, before starting the next. No `ProcessPoolExecutor`, threads, `&`, `xargs -P`, background shells or parallel tool calls for any of them.
