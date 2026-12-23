@@ -12,7 +12,8 @@ This is the "serve" step — delivering the finished product.
 3. Start the MCP server: `python3 -m brightsmith.serve`
 
 The server exposes:
-- **Tools**: query_table, list_tables, get_data_quality, get_lineage, get_contract (plus domain-specific tools)
+- **Tools**: query_table, list_tables, get_data_quality, get_lineage, get_contract, get_semantic_model (plus domain-specific tools), and query_sql when `domain/manifest.yaml` sets `mcp: {sql_tool: true}`
+- **query_sql runs in a spawned worker process**, which re-imports the domain server's modules: a module that starts a server at import time, outside `if __name__ == "__main__":`, starts one inside every worker.
 - **Resources**: domain context, business glossary, data dictionary, grounding docs
 
 Connect from Claude Desktop or Claude Code via MCP config.

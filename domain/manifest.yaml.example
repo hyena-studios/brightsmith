@@ -55,7 +55,7 @@ hints:
 #            - name: my_source
 #              module: src/silver/my_source_transformer.py
 #              function: transform
-#              target_table: base.my_source   # optional; puts `base` in silver
+#              target_table: silver.my_source   # optional; must be in the step's zone
 #          mcp:
 #            - name: my_domain_server
 #              module: src/mcp_server/my_server.py
@@ -64,13 +64,12 @@ hints:
 # A `pipeline:` section matching neither shape fails loudly rather than
 # leaving the zone registry silently empty.
 #
-# Zone namespaces: a zone's tables live in the namespace named after it
-# (gold.*) plus any namespace the manifest assigns to it — each source's
-# `namespace:` belongs to bronze, and a step's `target_table:` (`ns.table`,
-# comma-separated for several) puts `ns` in that step's zone. The DQ gate, the
-# contract checks and the warehouse check for a zone cover all of them. A
-# namespace assigned to two zones is a config error; a DQ rule on a namespace
-# no zone owns is named in the run summary as not run.
+# The namespace is the zone. Tables live only in bronze, silver, gold and mcp:
+# every source's `namespace:` is bronze, and a step's `target_table:`
+# (`zone.table`, comma-separated for several) must be in that step's zone. Any
+# other namespace, a pipeline key that is not a zone, or a DQ rule on a table
+# outside the four zones is a config error (exit 4) naming the fix. The MCP
+# server serves gold tables and the governance tables only.
 
 # Optional domain-specific MCP server (see docs/workflows/mcp-pipeline.md).
 # When present, `python -m brightsmith.serve` loads this class instead of the

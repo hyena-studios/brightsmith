@@ -1,4 +1,4 @@
-# Spec: audit-remediation-open-source-readiness
+# Spec: open-source-readiness
 
 **Status:** COMPLETE (2026-06-30 — all 16 WPs implemented; @governance-reviewer + @staff-engineer both APPROVED; 585 tests green, ruff clean, 0.3.0 builds. Process note: the pre-implementation review (Agent Workflow step 1) was not run — work began from this already-drafted spec; post-implementation + staff reviews were both completed.)
 **Zone:** Infrastructure (cross-cutting)
@@ -12,14 +12,14 @@
 ## Claude Code Prompt
 
 ```
-Read docs/specs/audit-remediation-open-source-readiness.md in its entirety, then
+Read docs/specs/open-source-readiness.md in its entirety, then
 read the 2026-06-10 technical review for the evidence behind every work package.
 
 You are the ORCHESTRATOR. You do not write code yourself. You spawn subagents with
 the model specified in the Model Routing table (Agent tool, `model: "opus"` or
 `model: "sonnet"`), one work package per agent, in the phase order below. Paste the
 full text of the work package into each agent's prompt along with the relevant
-audit finding IDs.
+review finding IDs.
 
 Execution order (phases are barriers — do not start a phase until the previous
 phase's gate passes):
@@ -51,10 +51,10 @@ Escalation rules:
 
 Completion:
   1. Invoke @governance-reviewer (model: opus) for the post-implementation review
-     → governance/reviews/audit-remediation-open-source-readiness-post-review.md
+     → governance/reviews/open-source-readiness-post-review.md
   2. Invoke @staff-engineer (model: opus) for the final quality gate, including
      re-running the Verification section below from scratch
-     → governance/reviews/audit-remediation-open-source-readiness-staff-review.md
+     → governance/reviews/open-source-readiness-staff-review.md
   3. Only after BOTH approve: check off Success Criteria, set Status: COMPLETE.
      @staff-engineer can send any work package back to its implementing agent.
 ```
@@ -63,31 +63,30 @@ Completion:
 
 ## Problem Statement
 
-An independent technical audit (2026-06-10) found that the two capabilities this framework
+An independent technical review (2026-06-10) found that the two capabilities this framework
 advertises most prominently are currently **broken or fake**:
 
-1. **The pipeline gate doesn't persist state** (audit A1, Critical, empirically reproduced).
+1. **The pipeline gate doesn't persist state** (review A1, Critical, empirically reproduced).
    `PipelineGate._save()` was turned into a no-op in commit `c1f41f5` while `_load()` still
    reads the JSON state file. The mandated CLI loop fails: `init` writes no file, `complete`
    prints success and loses the record, the next `check` reports BLOCKED. Every gate rule in
    CLAUDE.md is currently unenforceable, and it fails silently.
-2. **The headless runner's DQ gate never executes a rule** (audit Q1, Critical).
+2. **The headless runner's DQ gate never executes a rule** (review Q1, Critical).
    `run.py:_run_dq_for_zone` counts every rule as passed (`# Simplified: count rules as
    passed`). The "P0 gate" cannot fail. This violates the project's own first principle:
    DQ rules validate real data, never placeholders.
-3. **The Iceberg-authoritative migration is half-finished** (audit A2/Q6, Critical/High).
+3. **The Iceberg-authoritative migration is half-finished** (review A2/Q6, Critical/High).
    Writes go to Iceberg; reads come from files; the exporter bridge is manual-only and
    emits a shape the gate cannot consume. Contracts: `generate` writes Iceberg,
    `verify` reads files → "No contracts found" out of the box.
 
-4. **Iceberg warehouses are not relocatable** (audit A6, High, field-reported 2026-06-11).
-   `get_catalog()` bakes the absolute warehouse path (`/home/jcernauske/...` or
-   `/Users/jcernauske/...`) into four metadata layers — SQLite catalog rows, every
+4. **Iceberg warehouses are not relocatable** (review A6, High, field-reported 2026-06-11).
+   `get_catalog()` bakes the absolute warehouse path (`/home/<user>/...` or
+   `/Users/<user>/...`) into four metadata layers — SQLite catalog rows, every
    `*.metadata.json`, every manifest-list `.avro`, every manifest `.avro`. A cloned, moved,
    or containerized project reads **silently empty** instead of erroring. The
-   `futureproof-data` consumer hit this the night before a deadline and shipped a
-   5,740-file emergency rewrite (`scripts/rebase_iceberg_paths.py`, commits `b81c7b7a` +
-   `9f789d0d`) whose docstring names this framework as the root cause.
+   FutureProof consumer hit this in production and had to write its own script to
+   rewrite 5,740 metadata files.
 
 Supporting findings: no CI and 55 outstanding ruff errors (D1), ~80 `except Exception`
 handlers that convert failures into successes in enforcement paths (Q3), an untested
@@ -98,9 +97,9 @@ a config module whose `configure()` silently doesn't work (A3).
 thing a skeptical reader will do is run the README quick start. Today it doesn't work.
 Reputation is made or destroyed in that first five minutes.
 
-## Decisions (resolved audit open questions — human may veto before execution)
+## Decisions (resolved review open questions — human may veto before execution)
 
-| # | Question (audit §Open Questions) | Decision for this spec | Rationale |
+| # | Question (review §Open Questions) | Decision for this spec | Rationale |
 |---|----------------------------------|------------------------|-----------|
 | D1 | Iceberg-authoritative reads vs file rollback | **Dual-write hotfix:** restore file persistence in `_save()` AND keep Iceberg event emission; fix exporter shape to match. Full Iceberg-read migration is a follow-up spec. | Lowest-risk path to a working release; preserves the Iceberg investment; one consumer project keeps working |
 | D2 | Grain ID semantics change | **Fix it** (escape delimiter, raise on missing fields). Ship as 0.3.0 with a CHANGELOG breaking-change note. | Pre-1.0, one known consumer; correctness beats compat here |
@@ -112,7 +111,7 @@ Reputation is made or destroyed in that first five minutes.
 
 ## Success Criteria
 
-- [x] The audit's sandbox repro passes: `pipeline_gate init → complete → check` across three separate processes unblocks correctly, and a subprocess test encodes it permanently
+- [x] The review's sandbox repro passes: `pipeline_gate init → complete → check` across three separate processes unblocks correctly, and a subprocess test encodes it permanently
 - [x] `python -m brightsmith.run --zone bronze` against a seeded warehouse with one failing P0 rule **exits 1** and names the rule; with an *erroring* P0 rule it also exits 1
 - [x] `contract generate → contract list → contract verify` round-trips green out of the box
 - [x] GitHub Actions CI runs ruff + pytest on every push/PR; both green; README badges wired to it
@@ -125,7 +124,7 @@ Reputation is made or destroyed in that first five minutes.
 - [x] All three no-`--spec` forms of `dq_runner` CLI (`results`, `scorecard`, `badge`) produce output
 - [x] A warehouse ingested under one project root, then moved to another, is detected (`relocate --check` exits non-zero naming the baked prefix) and repaired (`relocate --apply` → reads return the original rows) — proven by an end-to-end test
 - [x] Reading a moved-but-not-relocated warehouse raises an actionable error naming the `relocate` command — never silently returns empty results
-- [x] Every command printed in README.md works verbatim; README/CLAUDE.md factual drift items from the audit are fixed
+- [x] Every command printed in README.md works verbatim; README/CLAUDE.md factual drift items from the review are fixed
 - [x] Version bumped to 0.3.0 with a CHANGELOG.md documenting the grain-ID breaking change
 - [x] Full suite green: `python -m pytest tests/` (existing 487 tests stay green — none weakened, skipped, or deleted)
 
@@ -159,8 +158,8 @@ specifies the change (mechanical fixes, scaffolding, doc edits). Reviews are alw
 
 ## Technical Design
 
-> Audit finding IDs (A1, Q1, …) refer to the 2026-06-10 technical review. Implementing
-> agents MUST read the cited audit section before coding — it contains the file:line evidence
+> Review finding IDs (A1, Q1, …) refer to the 2026-06-10 technical review. Implementing
+> agents MUST read the cited review section before coding — it contains the file:line evidence
 > and the reproduction steps.
 
 ### Phase 0 — Safety net
@@ -183,7 +182,7 @@ New `tests/infra/test_pipeline_gate.py`. All gate-CLI tests run via
 env={**os.environ, "BRIGHTSMITH_PROJECT_ROOT": str(tmp_path)})` — the bug class is
 cross-process state, so in-process tests are insufficient. Required scenarios:
 1. `init` creates durable state discoverable by a fresh process
-2. `complete` then `check` of the dependent step → CLEAR (the audit's repro)
+2. `complete` then `check` of the dependent step → CLEAR (the review's repro)
 3. `check` of a step with unmet prereqs → exit 1, BLOCKED
 4. `skip` of a non-skippable step → exit 1, refused
 5. `skip` without reason/evidence → exit 1
@@ -192,7 +191,7 @@ cross-process state, so in-process tests are insufficient. Required scenarios:
 8. Output-hash tamper detection: modify an output file post-complete, `validate` flags it
 9. `approve` records decision; visible to a fresh process
 10. `check-transition` works against state regenerated by `export_pipeline_state_to_files()`
-11. `audit --format json` parses and includes steps
+11. `review --format json` parses and includes steps
 12. In-process unit tests for `check_prerequisites` / `_get_step_def` edge cases (unknown step raises)
 Plus `tests/infra/test_staging.py` basics (apply_gate matrix: 4 confidence×toggle combos; approve/reject round-trip).
 **Authorized test modifications:** none — this WP only adds tests.
@@ -216,11 +215,11 @@ gate reads in this release. Then: fix `export_pipeline_state_to_files()`
 (`exporters.py:109-125`) to emit that same legacy shape (reconstruct `steps` by replaying
 `get_pipeline_events`, latest event per step wins; key must be `spec`, not `spec_name`) so
 `check_zone_transition` (`pipeline_gate.py:776`) and `audit_report` (`:873`) can consume
-exporter output. Gotchas from the audit: `output_hash` is not in the event schema — when
+exporter output. Gotchas from the review: `output_hash` is not in the event schema — when
 replaying events, preserve hashes from an existing state file if present, else omit; never
 cache `_state` across CLI invocations.
 **Authorized test modifications:** remove the `# RED until WP-1.1` annotations in WP-0.3 tests.
-**Accept:** all WP-0.3 tests green; full suite green; manual sandbox repro from the audit passes.
+**Accept:** all WP-0.3 tests green; full suite green; manual sandbox repro from the review passes.
 
 #### WP-1.2 Real headless DQ gate (Q1; decision D3)
 Replace the body of `_run_dq_for_zone` (`run.py:328-352`): call `dq_runner.run_rules()`
@@ -267,7 +266,7 @@ MCP-client SQL is untrusted).
 
 #### WP-1.6 Warehouse relocatability (A6; decision D7)
 **Reference implementation to study first:**
-`~/code/bright/futureproof-data/scripts/rebase_iceberg_paths.py` (field-proven on a
+the path-rebase script FutureProof wrote for this (field-proven on a
 141-row catalog / 5,740-metadata-file / 5,674-avro warehouse; idempotent; crash-safe via
 `.tmp` + `os.replace`). Generalize it — do not copy verbatim: brightsmith must derive roots
 from `config` (`WAREHOUSE_PATH`, `CATALOG_PATH`, `GOVERNANCE_WAREHOUSE`), not a hardcoded
@@ -297,7 +296,7 @@ Three deliverables:
 raises `WarehouseRelocationError` naming the command; `relocate --check` exits non-zero;
 `--apply` then reads back the original rows; `--apply` twice is a no-op; `--relative` mode
 round-trips with CWD pinned to root B.
-**Accept:** end-to-end move test green; futureproof-data's scramble is reproducible and
+**Accept:** end-to-end move test green; FutureProof's scramble is reproducible and
 fixed by the framework command alone.
 
 ### Phase 2 — High-leverage improvements
@@ -403,7 +402,7 @@ Infrastructure spec — no zone pipeline applies. Reviews are mandatory regardle
 `REQUIRE_HUMAN_APPROVAL` (per project memory: governance + staff-engineer reviews always
 run before COMPLETE).
 
-1. @governance-reviewer (opus) — pre-implementation review of this spec → `governance/reviews/audit-remediation-open-source-readiness-pre-review.md`
+1. @governance-reviewer (opus) — pre-implementation review of this spec → `governance/reviews/open-source-readiness-pre-review.md`
 2. Orchestrator executes Phases 0–3 per the Claude Code Prompt (model routing table)
 3. @governance-reviewer (opus) — post-implementation completeness check
 4. @staff-engineer (opus) — final gate: re-runs Verification from scratch, spot-checks that
@@ -417,17 +416,17 @@ that all domain specs depend on.
 
 ## Governance Artifacts
 
-- [ ] Pre-review: `governance/reviews/audit-remediation-open-source-readiness-pre-review.md` (NOT RUN — work began from this already-drafted spec)
-- [x] Post-review: `governance/reviews/audit-remediation-open-source-readiness-post-review.md` (APPROVED)
-- [x] Staff review: `governance/reviews/audit-remediation-open-source-readiness-staff-review.md` (APPROVED)
-- [x] Audit trail: `governance/audit-trail/audit-remediation-open-source-readiness.json`
+- [ ] Pre-review: `governance/reviews/open-source-readiness-pre-review.md` (NOT RUN — work began from this already-drafted spec)
+- [x] Post-review: `governance/reviews/open-source-readiness-post-review.md` (APPROVED)
+- [x] Staff review: `governance/reviews/open-source-readiness-staff-review.md` (APPROVED)
+- [x] Audit trail: `governance/audit-trail/open-source-readiness.json`
 - [x] CHANGELOG.md (new, repo root)
 
 ## Verification (run from scratch by @staff-engineer)
 
 1. `python -m pytest tests/ -q` — green, ≥ 524 tests (487 existing + ~37 new)
 2. `ruff check src tests` — 0 errors
-3. **Sandbox repro (the audit's smoking gun), in a fresh tmp dir:**
+3. **Sandbox repro (the review's smoking gun), in a fresh tmp dir:**
    `pipeline_gate init t --zone bronze` → state file exists →
    `complete t governance-reviewer-pre` → `check t primary-agent` → exit 0, CLEAR
 4. **Headless DQ is real:** seed a tmp warehouse, add a P0 rule that must fail,
@@ -448,11 +447,11 @@ that all domain specs depend on.
 (empty — agents append here per escalation rules)
 ```
 
-## Out of Scope (explicit, per audit strategy)
+## Out of Scope (explicit, per review strategy)
 
 - Full Iceberg-authoritative *reads* for the gate (follow-up spec; D1 chose dual-write)
 - RLS/entitlements for MCP (deferred until non-localhost; D5)
-- Governance-table compaction (audit P3 — defer until volume hurts)
+- Governance-table compaction (review P3 — defer until volume hurts)
 - Perf items P1/P2 beyond what WP-2.4 touches incidentally
 - Removing `GRIST_*` vars (deprecation only; removal in 0.4.0)
 - Any rewrite of agent/skill markdown content beyond doc-truth fixes

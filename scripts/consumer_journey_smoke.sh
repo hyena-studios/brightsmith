@@ -1,26 +1,23 @@
 #!/usr/bin/env bash
-# Consumer-journey smoke test (W2 — the 2026-07-02 technical review,
-# Theme 1 / task 2.1: "the framework's own tests still never play the user").
+# Consumer-journey smoke test.
 #
-# Proves the documented consumer journey (README "Quick Start > Option 2:
-# Headless Pipeline") actually works end-to-end from a clean wheel install —
-# run entirely from OUTSIDE this repo checkout. That is deliberate: it is the
-# only way to catch the class of defect this audit found (H4a/H4b/H4c) where
-# a path resolves correctly only inside a source checkout
-# (e.g. `_TEMPLATES_DIR.parent.parent.parent`) and silently breaks for anyone
-# who `pip install`s the package.
+# Proves the documented headless Quickstart works end-to-end from a clean wheel
+# install, run entirely from OUTSIDE this repo checkout. That is deliberate: a
+# path that resolves only inside a source checkout (packaged templates, the
+# example domain pack) breaks silently for anyone who `pip install`s the
+# package, and only a test that plays the user catches it.
 #
 # Steps:
 #   1. uv build --wheel                          (in this checkout)
 #   2. scratch venv OUTSIDE the checkout, install the wheel into it
-#   3. python -m brightsmith.setup init           (scaffold a project, outside the checkout)
+#   3. python -m brightsmith.setup init --example (scaffold a runnable project)
 #   4. verify the scaffold: DQ templates present + non-empty, warehouse dir exists
-#   5. drop the fixture domain pack (tests/fixtures/consumer/) into the scaffold
-#   6. python -m brightsmith.run --zone bronze    (from the scaffolded project root)
-#      -> assert exit 0 and rows land in the Iceberg warehouse
-#   7. instantiate BaseMCPServer against that warehouse; query_iceberg("SELECT
-#      ...") returns real rows (not the SELECT-1-only test theater the audit
-#      called out — C1)
+#   5. verify the example domain pack, and that a project with no manifest
+#      fails loudly (exit 4, with the reason) instead of reporting success
+#   6. python -m brightsmith.run                  (from the scaffolded project root)
+#      -> assert exit 0, rows land in bronze and are promoted to gold
+#   7. instantiate BaseMCPServer against that warehouse: the gold table returns
+#      real rows, and bronze is not served
 #
 # Usage: scripts/consumer_journey_smoke.sh
 # Exits non-zero (via `set -e`) on the first failing step, printing what failed.
@@ -67,9 +64,9 @@ esac
 # 3. Scaffold a project (outside the checkout)
 # ---------------------------------------------------------------------------
 echo
-echo "[3/7] Scaffolding a project (python -m brightsmith.setup init)..."
+echo "[3/7] Scaffolding a project (python -m brightsmith.setup init --example)..."
 PROJECT_DIR="$WORK_DIR/scaffolded-project"
-(cd "$WORK_DIR" && python -m brightsmith.setup init --name smoke-project --output "$PROJECT_DIR")
+(cd "$WORK_DIR" && python -m brightsmith.setup init --name smoke-project --output "$PROJECT_DIR" --example)
 
 # ---------------------------------------------------------------------------
 # 4. Verify the scaffold: DQ templates + warehouse path (H4a/H4b regression)
@@ -102,29 +99,43 @@ fi
 echo "  warehouse dir present: $WAREHOUSE_DIR"
 
 # ---------------------------------------------------------------------------
-# 5. Drop the fixture domain pack into the scaffold
+# 5. The example domain pack is in place; an empty project fails loudly
 # ---------------------------------------------------------------------------
 echo
-echo "[5/7] Installing fixture domain pack (tests/fixtures/consumer/)..."
-FIXTURE_DIR="$REPO_ROOT/tests/fixtures/consumer"
-rm -rf "$PROJECT_DIR/domain"
-cp -R "$FIXTURE_DIR/domain" "$PROJECT_DIR/domain"
-mkdir -p "$PROJECT_DIR/src/bronze"
-cp "$FIXTURE_DIR/src/bronze/stub_ingestor.py" "$PROJECT_DIR/src/bronze/stub_ingestor.py"
-echo "  fixture installed at: $PROJECT_DIR/domain, $PROJECT_DIR/src/bronze/stub_ingestor.py"
+echo "[5/7] Verifying the example domain pack and the empty-project error..."
+for f in domain/manifest.yaml domain/sources/example_source.yaml src/bronze/example_ingestor.py src/gold/example_summary.py; do
+  if [ ! -s "$PROJECT_DIR/$f" ]; then
+    echo "FAIL: init --example did not write $f" >&2
+    exit 1
+  fi
+done
+echo "  example domain pack present: domain/manifest.yaml, domain/sources/example_source.yaml, src/bronze/example_ingestor.py"
+
+EMPTY_DIR="$WORK_DIR/empty-project"
+(cd "$WORK_DIR" && python -m brightsmith.setup init --name empty-project --output "$EMPTY_DIR" >/dev/null)
+set +e
+EMPTY_OUTPUT="$(cd "$EMPTY_DIR" && python -m brightsmith.run --zone bronze 2>&1)"
+EMPTY_EXIT=$?
+set -e
+if [ "$EMPTY_EXIT" -ne 4 ] || ! grep -q "No pipeline zones are registered" <<<"$EMPTY_OUTPUT"; then
+  echo "FAIL: a project with no manifest should exit 4 and say why; got exit $EMPTY_EXIT:" >&2
+  echo "$EMPTY_OUTPUT" >&2
+  exit 1
+fi
+echo "  empty project: exit 4 with the reason, as documented"
 
 # ---------------------------------------------------------------------------
 # 6. Run the headless pipeline from the scaffolded project root
 # ---------------------------------------------------------------------------
 echo
-echo "[6/7] Running 'python -m brightsmith.run --zone bronze'..."
+echo "[6/7] Running 'python -m brightsmith.run'..."
 set +e
-RUN_OUTPUT="$(cd "$PROJECT_DIR" && python -m brightsmith.run --zone bronze --output json 2>&1)"
+RUN_OUTPUT="$(cd "$PROJECT_DIR" && python -m brightsmith.run --output json 2>&1)"
 RUN_EXIT=$?
 set -e
 echo "$RUN_OUTPUT"
 if [ "$RUN_EXIT" -ne 0 ]; then
-  echo "FAIL: python -m brightsmith.run --zone bronze exited $RUN_EXIT" >&2
+  echo "FAIL: python -m brightsmith.run exited $RUN_EXIT" >&2
   exit 1
 fi
 
@@ -140,14 +151,14 @@ config.configure(project_root=project_dir)
 from brightsmith.infra.iceberg_setup import get_catalog, read_with_duckdb
 
 catalog = get_catalog(config.WAREHOUSE_PATH, config.CATALOG_PATH)
-table = catalog.load_table("bronze.stub_facts")
-rows = read_with_duckdb(table)
-assert len(rows) > 0, "expected rows in bronze.stub_facts after the pipeline run, found none"
-print(f"  verified: {len(rows)} row(s) in bronze.stub_facts via read_with_duckdb")
+for name in ("bronze.example_facts", "gold.example_summary"):
+    rows = read_with_duckdb(catalog.load_table(name))
+    assert len(rows) > 0, f"expected rows in {name} after the pipeline run, found none"
+    print(f"  verified: {len(rows)} row(s) in {name} via read_with_duckdb")
 PYEOF
 
 # ---------------------------------------------------------------------------
-# 7. Query the warehouse through BaseMCPServer.query_iceberg (C1 regression)
+# 7. Query gold through the MCP server; bronze is not served
 # ---------------------------------------------------------------------------
 echo
 echo "[7/7] Querying through BaseMCPServer.query_iceberg..."
@@ -166,15 +177,23 @@ server = BaseMCPServer(
     warehouse_path=config.WAREHOUSE_PATH,
     catalog_path=config.CATALOG_PATH,
 )
-rows = server.query_iceberg("SELECT * FROM bronze_stub_facts")
+rows = server.query_iceberg("SELECT * FROM gold_example_summary")
 assert isinstance(rows, list) and rows, f"expected real rows from query_iceberg, got: {rows!r}"
 assert "error" not in rows[0], f"query_iceberg returned an error instead of rows: {rows[0]}"
-print(f"  verified: query_iceberg returned {len(rows)} real row(s) from a live Iceberg table")
+print(f"  verified: query_iceberg returned {len(rows)} real row(s) from gold.example_summary")
 
-# query_iceberg_simple too — both documented base query paths (M1) must work.
-simple_rows = server.query_iceberg_simple("bronze.stub_facts")
+# query_iceberg_simple too: both documented query paths must work.
+simple_rows = server.query_iceberg_simple("gold.example_summary")
 assert simple_rows and "error" not in simple_rows[0], f"query_iceberg_simple failed: {simple_rows!r}"
 print(f"  verified: query_iceberg_simple returned {len(simple_rows)} real row(s)")
+
+# Bronze is a pipeline internal: not listed, not queryable.
+listed = [t["full_name"] for t in server._handle_list_tables({})["tables"]]
+assert "gold.example_summary" in listed, f"gold.example_summary missing from MCP list_tables: {listed}"
+assert not [t for t in listed if t.split(".")[0] in ("bronze", "silver")], f"MCP lists pipeline internals: {listed}"
+hidden = server.query_iceberg("SELECT * FROM bronze_example_facts")
+assert len(hidden) == 1 and "error" in hidden[0], f"bronze should not be queryable through MCP: {hidden!r}"
+print("  verified: bronze.example_facts is not served through MCP")
 PYEOF
 
 echo

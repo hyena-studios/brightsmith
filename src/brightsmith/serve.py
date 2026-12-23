@@ -80,6 +80,15 @@ def _find_pipeline_mcp_zone(pipeline: dict | None) -> dict | None:
     return None
 
 
+class DomainServerLoadError(RuntimeError):
+    """A domain MCP server is declared in the manifest but cannot be loaded.
+
+    Serving fails closed: falling back to the base server would offer its generic tools
+    (``query_table``, ``list_tables``) in place of the domain server the project declared,
+    which a project may have removed on purpose.
+    """
+
+
 def _try_load_domain_server(
     config: dict | None,
     source: str,
@@ -90,10 +99,10 @@ def _try_load_domain_server(
     """Attempt to instantiate a domain MCP server from a ``{module, class}`` config.
 
     Returns ``None`` (no log) when ``config`` is absent or incomplete — that's
-    a normal "this shape wasn't used" outcome, not an error. Returns ``None``
-    with a logged warning when the config IS present but loading fails (bad
-    module path, missing class, constructor error, …) — a genuine problem the
-    operator should see, per audit finding H1.
+    a normal "this shape wasn't used" outcome, not an error. Raises
+    ``DomainServerLoadError`` when the config IS present but loading fails (bad
+    module path, missing class, constructor error, …): serving fails closed
+    rather than silently swapping in the base server.
     """
     if not config:
         return None
@@ -110,19 +119,19 @@ def _try_load_domain_server(
             catalog_path=catalog_path,
             grounding_docs_path=grounding_docs_path,
         )
-    except Exception:
-        # Domain-specific server couldn't be loaded from this config — the
-        # caller falls back to the next source (or the base server). Logged
-        # as a warning because config WAS present: this is a genuine failure,
-        # never silent.
-        logger.warning(
-            "Could not load domain MCP server '%s' from %s (module '%s'); trying next fallback",
+    except Exception as e:
+        # Config WAS present, so this is a genuine failure. Fail closed: never fall back to
+        # the base server's generic tools in place of the declared domain server.
+        logger.error(
+            "Could not load domain MCP server '%s' from %s (module '%s'); not starting",
             class_name,
             source,
             module_path,
             exc_info=True,
         )
-        return None
+        raise DomainServerLoadError(
+            f"Could not load domain MCP server '{class_name}' from {source} (module '{module_path}'): {e}"
+        ) from e
 
     logger.info(
         "Loaded domain MCP server '%s' from %s (module '%s')", class_name, source, module_path
@@ -187,7 +196,10 @@ def _load_server():
 
 def main() -> None:
     """Start the MCP server."""
-    server = _load_server()
+    try:
+        server = _load_server()
+    except DomainServerLoadError as e:
+        raise SystemExit(f"brightsmith.serve: {e}") from e
     asyncio.run(server.serve())
 
 

@@ -436,3 +436,21 @@ If no contract exists (raw zone), fall back to the current type-based corruption
 5. Adversarial DQ rule templates
 6. Updated After-Action Report with specific rule recommendations
 7. Updated `@dq-rule-writer` adversarial protocol
+
+## Post-completion fix: rules over a missing file fail (2026-12-22)
+
+Found by the SEC example's @dq-rule-writer (mcp-per-share-split-basis) and confirmed: a rule that reads
+a file passed when the file was gone. DuckDB's `read_text`/`read_json` return no rows for a missing path
+instead of raising; `execute_sql_rule` scored no row as 0 and `evaluate_threshold` scored NULL as 0, so a
+`result = 0` rule over a missing file passed. Seven active rules in the SEC project were open to it.
+The user chose to fix it in the framework.
+
+- `execute_sql_rule` fails a rule whose literal file path (`read_text`, `read_json*`, `read_csv*`,
+  `read_parquet`, `read_blob`) does not exist, before running it (`missing_rule_files`; globs and URLs
+  are not checked). This closes the count-over-no-rows case, which no threshold can see.
+- A value threshold now fails on NULL and on no result row; `result_count` is unchanged. This reverses
+  the earlier `test_none_raw_result_treated_as_zero`.
+
+Evidence: all 181 APPROVED/ACTIVE SEC rules executed read-only under the change, none changing verdict
+on today's data, none returning NULL; with each of the 33 file-reading rules pointed at a missing path,
+all 33 fail (seven passed before). Tests in `tests/infra/test_dq_runner.py` fail without the change.

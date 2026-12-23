@@ -15,10 +15,12 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import logging
 import re
 import sys
+import threading
 import time
 import uuid
 from collections.abc import Callable, Collection, Iterable
@@ -67,7 +69,10 @@ def load_rules(spec: str | None = None) -> list[dict]:
     """
     rules = []
     for path in sorted(_cfg("DQ_RULES_DIR").glob("*.json")):
-        data = json.loads(path.read_text())
+        try:
+            data = json.loads(path.read_text())
+        except json.JSONDecodeError as exc:
+            raise DQRuleFileError(f"{path}: not valid JSON ({exc}). Fix the file; no rule in it can run.") from exc
         file_spec = data.get("spec", path.stem)
         if spec and file_spec != spec:
             continue
@@ -181,8 +186,12 @@ def evaluate_threshold(raw_result: Any, threshold_expr: str) -> tuple[bool, str]
 
     if target_type == "result_count":
         actual = int(raw_result) if raw_result is not None else 0
+    elif raw_result is None:
+        # NULL is not 0: an aggregate over no rows is NULL, so treating it as 0 let a rule over a
+        # missing file or an empty table pass. A value threshold with no value fails.
+        return False, f"result is NULL, threshold={target_type} {operator} {threshold_value}"
     else:
-        actual = float(raw_result) if raw_result is not None else 0.0
+        actual = float(raw_result)
 
     ops = {
         "=": lambda a, b: a == b,
@@ -203,11 +212,15 @@ def evaluate_threshold(raw_result: Any, threshold_expr: str) -> tuple[bool, str]
 # ---------------------------------------------------------------------------
 
 # Matches namespace.table references in SQL (e.g., bronze.financial_facts,
-# consumable.revenue_2024). A match only counts as a table reference when its
+# gold.revenue_2024). A match only counts as a table reference when its
 # namespace is one the caller supplies (the catalog's namespaces plus those the
 # rule declares), which keeps alias.column references like r.cik out. Table
 # names may contain digits (audit finding M4/T6a).
-_TABLE_REF_RE = re.compile(r"\b([a-z][a-z0-9_]*)\.([a-z][a-z0-9_]*)\b")
+class DQRuleFileError(ValueError):
+    """A DQ rule file that cannot be read, so none of its rules can run."""
+
+
+_TABLE_REF_RE = re.compile(r"\b([a-z][a-z0-9_]*)\.([a-z][a-z0-9_]*)\b", re.IGNORECASE)
 
 # A single-quoted SQL string literal, where a doubled '' escapes an inner quote.
 # Used to isolate literal text so table-ref detection/rewriting never touches a
@@ -234,28 +247,94 @@ def _split_sql_literals(sql: str) -> list[tuple[str, bool]]:
     return parts
 
 
-def _extract_table_refs(sql: str, namespaces: Collection[str]) -> list[tuple[str, str]]:
-    """Extract (namespace, table) pairs from SQL text.
+def _walk_base_tables(node: Any, out: list[tuple[str, str]]) -> None:
+    if isinstance(node, dict):
+        if node.get("type") == "BASE_TABLE" and node.get("schema_name"):
+            ref = (str(node["schema_name"]).lower(), str(node.get("table_name", "")))
+            if ref not in out:
+                out.append(ref)
+        for value in node.values():
+            _walk_base_tables(value, out)
+    elif isinstance(node, list):
+        for value in node:
+            _walk_base_tables(value, out)
 
-    Only references whose namespace is in ``namespaces`` count. There is no
-    built-in list: callers pass the namespaces that actually exist (see
-    :func:`_known_tables`), so a project whose tables live in
-    ``consumable.*`` is matched like one using ``gold.*`` (2026-09-08 audit,
-    Phase 1 item 13). Tokens inside string literals are never table refs.
+
+# One in-memory connection serves every parse: opening a connection per call
+# cost ~10 ms, and a run parses each rule several times. DuckDB connections are
+# not safe for concurrent use, hence the lock; results are cached by SQL text.
+_PARSER_LOCK = threading.Lock()
+_PARSER_CON: duckdb.DuckDBPyConnection | None = None
+
+
+@functools.lru_cache(maxsize=8192)
+def _parsed_table_refs_cached(sql: str) -> tuple[tuple[str, str], ...] | None:
+    global _PARSER_CON
+    with _PARSER_LOCK:
+        if _PARSER_CON is None:
+            _PARSER_CON = duckdb.connect()
+        row = _PARSER_CON.execute("SELECT json_serialize_sql(?)", [sql]).fetchone()
+    tree = json.loads(row[0]) if row else {}
+    if not isinstance(tree, dict) or tree.get("error"):
+        return None
+    out: list[tuple[str, str]] = []
+    _walk_base_tables(tree, out)
+    return tuple(out)
+
+
+def _parsed_table_refs(sql: str) -> list[tuple[str, str]] | None:
+    """Every schema-qualified table the SQL reads, from DuckDB's own parser.
+
+    Returns None when the parser cannot serialize the SQL (a syntax error, or
+    valid SQL the serializer does not support, such as PIVOT). The parser only
+    reports tables in table position, so a subquery or CTE named like a
+    namespace (``) silver`` then ``silver.cnt``) is never mistaken for a table,
+    and string literals are never read. Namespaces are lower-cased, as DuckDB
+    resolves them.
     """
-    refs = []
-    seen = set()
+    refs = _parsed_table_refs_cached(sql)
+    return None if refs is None else list(refs)
+
+
+def _could_hold_tables(ns: str) -> bool:
+    from brightsmith.infra.zones import GOVERNANCE_NAMESPACES, SHADOW_PREFIX, ZONE_NAMESPACES
+
+    return (
+        ns in ZONE_NAMESPACES
+        or ns in GOVERNANCE_NAMESPACES
+        or ns.removeprefix(SHADOW_PREFIX) in ZONE_NAMESPACES
+    )
+
+
+def _regex_table_refs(sql: str) -> list[tuple[str, str]]:
+    """Fallback for SQL the parser cannot serialize.
+
+    The regex cannot tell ``alias.column`` from ``namespace.table``, so it
+    reports only namespaces that can hold pipeline tables: enough to put the
+    rule in its zone's gate, where it runs (and errors, if the SQL is broken).
+    A non-zone table in such SQL is not refused here; the rule then reads no
+    zone table and is listed as unassigned.
+    """
+    refs: list[tuple[str, str]] = []
     for segment, is_literal in _split_sql_literals(sql):
         if is_literal:
             continue
         for ns, tbl in _TABLE_REF_RE.findall(segment):
-            if ns not in namespaces:
-                continue
-            key = (ns, tbl)
-            if key not in seen:
-                seen.add(key)
-                refs.append(key)
+            ref = (ns.lower(), tbl)
+            if _could_hold_tables(ref[0]) and ref not in refs:
+                refs.append(ref)
     return refs
+
+
+def sql_table_refs(sql: str) -> list[tuple[str, str]]:
+    """(namespace, table) pairs the SQL reads, in first-seen order."""
+    parsed = _parsed_table_refs(sql)
+    return parsed if parsed is not None else _regex_table_refs(sql)
+
+
+def _extract_table_refs(sql: str, namespaces: Collection[str]) -> list[tuple[str, str]]:
+    """The tables the SQL reads whose namespace is in ``namespaces``."""
+    return [ref for ref in sql_table_refs(sql) if ref[0] in namespaces]
 
 
 def _declared_tables(rules: Iterable[dict]) -> set[tuple[str, str]]:
@@ -284,7 +363,8 @@ def _known_tables(catalog, rules: Iterable[dict]) -> set[tuple[str, str]]:
     being read as a table (2026-09-08 audit, item 13 verification).
     """
     tables = _declared_tables(rules)
-    for (ns,) in catalog.list_namespaces():
+    for ns_ident in catalog.list_namespaces():
+        ns = ".".join(ns_ident)
         for ident in catalog.list_tables(ns):
             tables.add((ns.removeprefix("shadow_"), ident[-1]))
     return tables
@@ -305,13 +385,40 @@ def _rewrite_sql(sql: str, table_refs: list[tuple[str, str]]) -> str:
     wanted = {(ns, tbl) for ns, tbl in table_refs}
 
     def _sub(m: re.Match) -> str:
-        ns, tbl = m.group(1), m.group(2)
+        # Namespaces resolve case-insensitively (``BRONZE.x`` is bronze.x), and
+        # views are registered under the lower-cased name.
+        ns, tbl = m.group(1).lower(), m.group(2)
         return f"{ns}_{tbl}" if (ns, tbl) in wanted else m.group(0)
 
     out = []
     for segment, is_literal in _split_sql_literals(sql):
         out.append(segment if is_literal else _TABLE_REF_RE.sub(_sub, segment))
     return "".join(out)
+
+
+_FILE_READ_RE = re.compile(
+    r"\b(read_text|read_blob|read_json|read_json_auto|read_json_objects|read_csv|read_csv_auto|read_parquet)"
+    r"\s*\(\s*'((?:[^']|'')+)'\s*[,)]", re.IGNORECASE)
+
+
+def missing_rule_files(sql: str, root: Path | None = None) -> list[str]:
+    """The files a rule reads by literal path that do not exist.
+
+    DuckDB's read_text and read_json return no rows for a missing path instead of
+    raising, so a rule that counts mismatches in a file it cannot find returns 0
+    and passes. A glob (``*``, ``?``, ``[``) may legitimately match nothing and is
+    not checked. Relative paths resolve against *root*, default the working
+    directory, as DuckDB resolves them.
+    """
+    base = root or Path.cwd()
+    out = []
+    for _, literal in _FILE_READ_RE.findall(sql):
+        path = literal.replace("''", "'")
+        if any(c in path for c in "*?[") or "://" in path:
+            continue
+        if not (Path(path) if Path(path).is_absolute() else base / path).exists():
+            out.append(path)
+    return sorted(set(out))
 
 
 def execute_sql_rule(rule: dict, con: duckdb.DuckDBPyConnection) -> dict:
@@ -329,16 +436,25 @@ def execute_sql_rule(rule: dict, con: duckdb.DuckDBPyConnection) -> dict:
     threshold = rule["threshold"]
     start = time.monotonic()
 
+    missing = missing_rule_files(sql)
+    if missing:
+        return _errored_result(rule, f"file not found: {', '.join(missing)} (a rule over a missing file fails)",
+                               int((time.monotonic() - start) * 1000))
     try:
         result = con.execute(sql).fetchall()
 
         # Determine raw_value based on threshold type
         if "result_count" in threshold:
             raw_value = len(result)
+            passed, detail = evaluate_threshold(raw_value, threshold)
+        elif not result:
+            # A value threshold needs a value. No row is not 0: it is how a rule over a missing file
+            # (DuckDB's read_text returns no rows) or an empty table would otherwise pass.
+            raw_value = None
+            passed, detail = False, "no result row: the rule's query returned nothing to compare"
         else:
-            raw_value = result[0][0] if result else 0
-
-        passed, detail = evaluate_threshold(raw_value, threshold)
+            raw_value = result[0][0]
+            passed, detail = evaluate_threshold(raw_value, threshold)
         elapsed = int((time.monotonic() - start) * 1000)
 
         return {
@@ -382,8 +498,13 @@ def _register_iceberg_views(
     table_refs: list[tuple[str, str]],
     catalog,
     shadow: bool = False,
+    snapshots: dict[tuple[str, str], int | None] | None = None,
 ) -> list[str]:
     """Register Iceberg tables as DuckDB views using iceberg_scan().
+
+    When *snapshots* is given, each table's snapshot id (the data its view
+    reads) is recorded in it, so a real run can stamp its DQ status only on a
+    table that has not changed since.
 
     Uses DuckDB's native iceberg_scan() with the table's metadata_location
     so DuckDB reads directly from Iceberg data files. This enables predicate
@@ -401,6 +522,9 @@ def _register_iceberg_views(
         try:
             iceberg_table = catalog.load_table(f"{catalog_ns}.{tbl}")
             metadata_path = iceberg_table.metadata_location
+            if snapshots is not None:
+                current = iceberg_table.current_snapshot()
+                snapshots[(ns, tbl)] = current.snapshot_id if current else None
             con.execute(
                 f"CREATE VIEW {view_name} AS "
                 f"SELECT * FROM iceberg_scan('{metadata_path}')"
@@ -494,7 +618,27 @@ def run_rules(
 
     Returns:
         Run result dict with run_id, summary stats, and per-rule results.
+
+    Raises:
+        ShadowRunRefused: for a shadow run, when another shadow run holds the
+            project's slot or free memory is below the floor
+            (``brightsmith.infra.chaos_monkey.guard``).
     """
+    if shadow:
+        from brightsmith.infra.chaos_monkey.guard import shadow_run_slot
+
+        with shadow_run_slot("dq_runner run --shadow"):
+            return _run_rules(spec, priority, catalog, shadow, rule_filter)
+    return _run_rules(spec, priority, catalog, shadow, rule_filter)
+
+
+def _run_rules(
+    spec: str | None,
+    priority: str | None,
+    catalog,
+    shadow: bool,
+    rule_filter: Callable[[dict], bool] | None,
+) -> dict:
     if catalog is None:
         catalog = get_catalog(_cfg("WAREHOUSE_PATH"), _cfg("CATALOG_PATH"))
 
@@ -540,14 +684,16 @@ def run_rules(
         con.install_extension("iceberg")
         con.load_extension("iceberg")
         unloadable: dict[tuple[str, str], str] = {}
+        read_snapshots: dict[tuple[str, str], int | None] = {}
         for ref in all_table_refs:
             try:
-                _register_iceberg_views(con, [ref], catalog, shadow=shadow)
+                _register_iceberg_views(con, [ref], catalog, shadow=shadow, snapshots=read_snapshots)
             except RuntimeError as e:
                 unloadable[ref] = str(e)
 
         # Execute each rule
         results = []
+        results_by_table: dict[tuple[str, str], list[dict]] = {}
         for rule in sql_rules:
             table_refs = _rule_table_refs(rule["sql"], known)
             missing = [unloadable[ref] for ref in table_refs if ref in unloadable]
@@ -559,6 +705,8 @@ def run_rules(
             rule_copy = {**rule, "sql": rewritten_sql}
             result = execute_sql_rule(rule_copy, con)
             results.append(result)
+            for ref in table_refs:
+                results_by_table.setdefault(ref, []).append(result)
     finally:
         con.close()
 
@@ -581,7 +729,69 @@ def run_rules(
 
     _write_governance_results(run_result, sql_rules)
 
+    # A real run is what activates a rule; a shadow (chaos) run reads corrupted
+    # copies and proves nothing about the rule on real data.
+    if not shadow:
+        run_result["activated"] = _activate_executed_rules(results, run_id)
+        run_result["stamped"] = _stamp_dq_status(catalog, run_result, results_by_table, read_snapshots)
+
     return run_result
+
+
+def _stamp_dq_status(
+    catalog,
+    run_result: dict,
+    results_by_table: dict[tuple[str, str], list[dict]],
+    read_snapshots: dict[tuple[str, str], int | None],
+) -> list[str]:
+    """Stamp each checked table with this real run's DQ status (spec
+    governance-stamped-tables, decision 2). Governance tables are not stamped,
+    and a table that changed while the run read it is skipped. Returns the
+    tables stamped."""
+    from brightsmith.infra.governance_stamp import dq_properties, stamp_dq
+    from brightsmith.infra.zones import GOVERNANCE_NAMESPACES
+
+    stamped: list[str] = []
+    for (ns, tbl), table_results in sorted(results_by_table.items()):
+        if ns in GOVERNANCE_NAMESPACES or (ns, tbl) not in read_snapshots:
+            continue
+        checked = read_snapshots[(ns, tbl)]
+        wanted = dq_properties(
+            run_result["run_id"], run_result["executed_at"], run_result.get("spec"), checked, table_results
+        )
+        if stamp_dq(catalog.load_table(f"{ns}.{tbl}"), wanted, checked):
+            stamped.append(f"{ns}.{tbl}")
+    return stamped
+
+
+def _activate_executed_rules(results: list[dict], run_id: str) -> list[str]:
+    """Move APPROVED rules that executed against real data to ACTIVE.
+
+    The lifecycle is PROPOSED -> APPROVED -> ACTIVE, with ACTIVE set on the
+    first successful execution. Nothing set it, so rules stayed APPROVED
+    forever. "Successful" means the rule ran (no error), not that it passed:
+    a rule that finds a real data problem is working. Proposed rules that ran
+    only because REQUIRE_HUMAN_APPROVAL is off stay PROPOSED on disk; skipping
+    approval in one run never records one.
+    """
+    executed = {r["rule_id"] for r in results if not r.get("error")}
+    if not executed:
+        return []
+    activated: list[str] = []
+    now = datetime.now(UTC).isoformat()
+    for path in sorted(_cfg("DQ_RULES_DIR").glob("*.json")):
+        data = _load_rules_file(path)
+        changed = False
+        for rule in data.get("rules", []):
+            if rule.get("rule_id") in executed and str(rule.get("status", "")).lower() == "approved":
+                rule["status"] = "active"
+                rule["activated_at"] = now
+                rule["activated_by_run"] = run_id
+                activated.append(rule["rule_id"])
+                changed = True
+        if changed:
+            _save_rules_file(path, data)
+    return activated
 
 
 def _write_governance_results(run_result: dict, rules: list[dict]) -> None:
@@ -883,11 +1093,19 @@ def main() -> None:
             msg = r.get("message", f"→ {r['status']}")
             print(f"{r['rule_id']}: {msg}")
     elif args.command == "run":
+        from brightsmith.infra.chaos_monkey.guard import ShadowRunRefused
+
         print("Executing DQ rules against Iceberg data...")
-        result = run_rules(spec=args.spec, priority=args.priority, shadow=args.shadow)
+        try:
+            result = run_rules(spec=args.spec, priority=args.priority, shadow=args.shadow)
+        except ShadowRunRefused as exc:
+            print(str(exc), file=sys.stderr)
+            sys.exit(1)
         print(f"\nRun {result['run_id']} complete:")
         print(f"  Total: {result['rules_total']} | Passed: {result['rules_passed']} | Failed: {result['rules_failed']}")
         print(f"  P0 gate: {'PASS' if result['p0_passed'] else 'FAIL'}")
+        if result.get("activated"):
+            print(f"  Activated (approved -> active): {', '.join(result['activated'])}")
         if not result["p0_passed"]:
             print("\n  P0 FAILURES (blocking):")
             for r in result["results"]:

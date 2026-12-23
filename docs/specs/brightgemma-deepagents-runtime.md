@@ -4,7 +4,7 @@
 **Zone:** Infrastructure (cross-cutting agent workflow)  
 **Primary Agent:** @staff-engineer  
 **Created:** 2026-04-28  
-**Target Workspace:** `~/code/bright/brightgemma`
+**Target Workspace:** `../brightgemma`
 
 ## Problem Statement
 
@@ -24,7 +24,7 @@ Brightgemma will be that harness: a Deep Agents SDK / LangGraph based runtime th
 
 ## Goals
 
-- Create a new sibling project at `~/code/bright/brightgemma`
+- Create a new sibling project at `../brightgemma`
 - Replace Claude Code as the Brightsmith agent workflow harness
 - Use Deep Agents SDK on LangGraph for planning, subagents, tool calls, persistence, streaming, and human-in-the-loop interrupts
 - Support Gemma model execution through:
@@ -72,7 +72,7 @@ Rationale:
 ## System Architecture
 
 ```text
-~/code/bright/brightgemma
+../brightgemma
   frontend thin chat client
         │
         ▼
@@ -98,7 +98,7 @@ Brightsmith remains the source of truth for pipeline infrastructure and governan
 Create a new sibling repository:
 
 ```text
-~/code/bright/brightgemma/
+../brightgemma/
   pyproject.toml
   README.md
   backend/
@@ -151,7 +151,7 @@ Brightgemma may depend on Brightsmith as a local package during development:
 
 ```toml
 dependencies = [
-  "brightsmith @ file:///Users/jcernauske/code/bright/brightsmith",
+  "brightsmith @ file:///path/to/brightsmith",
   "deepagents",
   "langgraph",
   "langchain",
@@ -227,7 +227,7 @@ The supervisor is the main Deep Agent. It coordinates workflow execution but doe
 Brightgemma loads role definitions from Brightsmith's canonical `agents/` directory:
 
 ```text
-/Users/jcernauske/code/bright/brightsmith/agents/<role>.md
+<brightsmith checkout>/agents/<role>.md
 ```
 
 Each role becomes a Deep Agents subagent spec with:
@@ -462,7 +462,7 @@ Add only after the runtime is stable:
 
 ### Phase 1
 
-- [ ] `~/code/bright/brightgemma` exists as a standalone project
+- [ ] `../brightgemma` exists as a standalone project
 - [ ] backend starts with FastAPI
 - [ ] frontend starts with Vite/React
 - [ ] Warmcraft tokens are applied
@@ -541,7 +541,7 @@ Mitigation:
 
 ## Implementation Order
 
-1. Scaffold `~/code/bright/brightgemma`
+1. Scaffold `../brightgemma`
 2. Add backend package and model backend config
 3. Add Deep Agents supervisor with one simple tool
 4. Load Brightsmith `agents/*.md` as role specs

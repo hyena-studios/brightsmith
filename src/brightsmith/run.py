@@ -28,8 +28,14 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+from brightsmith.infra.zones import (
+    ZONE_NAMESPACES,
+    ZoneNamespaceError,
+    check_rule_tables,
+    check_table_namespace,
+    zone_namespaces,
+)
 from brightsmith.infra.zones import ZONE_ORDER as _ZONE_ORDER
-from brightsmith.infra.zones import ZoneNamespaceConflictError, namespace_zones, zone_namespaces
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +142,8 @@ class PipelineResult:
     exit_code: int = EXIT_SUCCESS
     # Rules whose tables belong to no zone: no zone gate runs them.
     unassigned_rules: list[str] = field(default_factory=list)
+    # Why the run stopped before any zone ran (CONFIG_ERROR); empty otherwise.
+    error: str = ""
 
     def add_zone_result(self, zone: str, result: ZoneResult) -> None:
         self.zones[zone] = result
@@ -203,6 +211,7 @@ class PipelineResult:
                 "error": self.golden_datasets.error,
             },
             "unassigned_rules": self.unassigned_rules,
+            "error": self.error,
         }
 
 
@@ -343,15 +352,16 @@ def _load_zone_registry() -> None:
     if _ZONE_REGISTRY:
         return
 
-    from brightsmith.domain_loader import load_manifest
+    from brightsmith.domain_loader import _default_manifest_path, load_manifest
     from brightsmith.infra.governance.serializers import normalize_zone
-    try:
-        manifest = load_manifest()
-    except FileNotFoundError:
-        # No domain manifest yet (fresh project) — legitimately leaves the
-        # registry empty. A malformed manifest (yaml/parse error) is NOT caught
-        # here: it must propagate so a broken config fails loudly.
+
+    # No domain manifest yet (fresh project) legitimately leaves the registry
+    # empty. Anything else that fails to load, including a source YAML the
+    # manifest names but that is missing, propagates: catching every
+    # FileNotFoundError here used to report a broken project as "no pipeline".
+    if not _default_manifest_path().exists():
         return
+    manifest = load_manifest()
 
     pipeline = getattr(manifest, "pipeline", None)
     if not pipeline:
@@ -461,6 +471,35 @@ def _preflight_relocation(zones: list[str]) -> None:
                 pass
 
 
+def _config_error(result: PipelineResult, message: str) -> PipelineResult:
+    """Stop the run as CONFIG_ERROR (exit 4), saying why on stderr and in the result."""
+    print(message, file=sys.stderr)
+    result.error = message
+    result.status = "CONFIG_ERROR"
+    result.exit_code = EXIT_CONFIG_ERROR
+    result.finalize()
+    return result
+
+
+def _no_zones_message() -> str:
+    """Explain why no zone can run, naming the file to fix."""
+    from brightsmith.domain_loader import _default_manifest_path
+
+    path = _default_manifest_path()
+    if not path.exists():
+        return (
+            f"No pipeline zones are registered: there is no domain manifest at {path}. "
+            "Create domain/manifest.yaml with your sources and a `pipeline:` section that "
+            "registers a step per zone, or start from a runnable example: "
+            "`python -m brightsmith.setup init --example`."
+        )
+    return (
+        f"No pipeline zones are registered: {path} has no `pipeline:` steps. "
+        "Register at least one step, for example `pipeline: {bronze: {module: "
+        "bronze.my_ingestor, function: main}}`."
+    )
+
+
 def run_pipeline(
     zones: list[str] | None = None,
     validate_only: bool = False,
@@ -476,27 +515,32 @@ def run_pipeline(
     Returns:
         PipelineResult with per-zone status and overall outcome.
     """
-    _load_zone_registry()
     result = PipelineResult()
+    try:
+        _load_zone_registry()
+    except (ZoneNamespaceError, FileNotFoundError) as exc:
+        return _config_error(result, str(exc))
 
     if zones is None:
         zones = [z for z in ZONE_ORDER if z in _ZONE_REGISTRY]
 
-    if not zones and not validate_only:
-        result.status = "CONFIG_ERROR"
-        result.exit_code = EXIT_CONFIG_ERROR
-        result.finalize()
-        return result
+    # Nothing registered at all (a fresh scaffold): there is nothing to run or
+    # validate, and reporting SKIPPED/SUCCESS would make an empty project look
+    # healthy. Validating named zones needs no registered step (the data may
+    # have been loaded some other way), so that stays allowed.
+    if not zones or (not _ZONE_REGISTRY and not dry_run and not validate_only):
+        return _config_error(result, _no_zones_message())
 
-    # A namespace claimed by two zones would run its rules in the wrong gate.
+    # A rule on a table outside bronze/silver/gold/mcp would never run in any
+    # zone gate: refuse it before anything runs. Rules no zone covers at all
+    # are listed up front, so a failed run still reports them.
+    from brightsmith.infra.dq_runner import DQRuleFileError
+
     try:
-        namespace_zones()
-    except ZoneNamespaceConflictError as exc:
-        print(str(exc), file=sys.stderr)
-        result.status = "CONFIG_ERROR"
-        result.exit_code = EXIT_CONFIG_ERROR
-        result.finalize()
-        return result
+        _check_rule_namespaces()
+    except (ZoneNamespaceError, DQRuleFileError) as exc:
+        return _config_error(result, str(exc))
+    result.unassigned_rules = _unassigned_rules()
 
     # Preflight: a moved/cloned warehouse would read silently empty. Fail loudly
     # with the exact repair command instead of producing a bogus all-green run.
@@ -508,11 +552,7 @@ def run_pipeline(
         try:
             _preflight_relocation(zones)
         except WarehouseRelocationError as exc:
-            print(str(exc), file=sys.stderr)
-            result.status = "CONFIG_ERROR"
-            result.exit_code = EXIT_CONFIG_ERROR
-            result.finalize()
-            return result
+            return _config_error(result, str(exc))
 
     if dry_run:
         result.status = "DRY_RUN"
@@ -593,8 +633,6 @@ def run_pipeline(
         zr.status = "SUCCESS"
         result.add_zone_result(zone, zr)
 
-    result.unassigned_rules = _unassigned_rules()
-
     # 5. Golden dataset verification. A crash here (malformed golden file,
     #    non-numeric value) used to escape as a traceback with no run record;
     #    it is now a GOLDEN_FAILURE like a mismatch.
@@ -662,38 +700,59 @@ def _run_dq_for_zone(zone: str) -> tuple[bool, int, int, list[str]]:
     return (len(p0_failures) == 0, passed, failed, p0_failures)
 
 
+def _rule_tables(rule: dict) -> list[tuple[str, str]]:
+    """Tables a rule declares in ``tables`` or reads in its SQL."""
+    from brightsmith.infra.dq_runner import _declared_tables, sql_table_refs
+
+    tables = sorted(_declared_tables([rule]))
+    sql = rule.get("sql")
+    if isinstance(sql, str):
+        tables += [t for t in sql_table_refs(sql) if t not in tables]
+    return tables
+
+
 def _rule_matches_zone(rule: dict, zone: str, namespaces: Collection[str] | None = None) -> bool:
-    """Check if a DQ rule applies to a zone.
-
-    A rule belongs to the zone when a table it declares in ``tables`` or
-    references in its SQL lives in one of the zone's namespaces. Those come
-    from the manifest (:func:`brightsmith.infra.zones.zone_namespaces`), so
-    ``consumable.*`` tables are gold when the manifest puts them there.
-    """
-    from brightsmith.infra.dq_runner import _declared_namespaces, _extract_table_refs
-
+    """A rule belongs to the zone when a table it declares or reads lives in
+    the zone's namespace (the namespace is the zone)."""
     if namespaces is None:
         namespaces = zone_namespaces(zone)
-    if _declared_namespaces([rule]) & set(namespaces):
-        return True
-    sql = rule.get("sql")
-    return isinstance(sql, str) and bool(_extract_table_refs(sql, namespaces))
+    return any(ns in namespaces for ns, _ in _rule_tables(rule))
+
+
+def _check_rule_namespaces() -> None:
+    """Refuse any rule that would run and reads a table outside the zone
+    namespaces, and any data contract on such a table.
+
+    Only rules the lifecycle gate would execute are checked: a deprecated or
+    unapproved rule never runs, so it cannot be silently skipped either.
+
+    Raises:
+        ZoneNamespaceError: naming the rule or contract, the table and the fix.
+    """
+    from brightsmith.infra.contract import list_contracts
+    from brightsmith.infra.dq_runner import _gate_rule_lifecycle, load_rules
+
+    executable, _ = _gate_rule_lifecycle(load_rules())
+    for rule in executable:
+        check_rule_tables(str(rule.get("rule_id", "?")), _rule_tables(rule), "governance/dq-rules")
+    for contract in list_contracts():
+        table = contract.get("table")
+        if contract.get("status") == "deprecated":
+            continue  # retired: no longer verified, so it cannot block a run
+        if isinstance(table, str) and table and table != "?":  # "?": unreadable, reported by verify
+            check_table_namespace(table, f"governance/data-contracts: contract {contract.get('name', '?')}")
 
 
 def _unassigned_rules() -> list[str]:
-    """Rule ids whose tables belong to no zone, so no zone gate ever runs them."""
-    from brightsmith.infra.dq_runner import _declared_namespaces, _extract_table_refs, load_rules
+    """Rule ids that read no zone table, so no zone gate ever runs them."""
+    from brightsmith.infra.dq_runner import load_rules
 
-    known = set(namespace_zones())
-    unassigned = []
-    for rule in load_rules():
-        if "sql" not in rule:
-            continue
-        declared = _declared_namespaces([rule])
-        if declared & known or _extract_table_refs(rule["sql"], known):
-            continue
-        unassigned.append(rule["rule_id"])
-    return unassigned
+    return [
+        str(rule.get("rule_id", "?"))
+        for rule in load_rules()
+        if isinstance(rule.get("sql"), str)
+        and not any(ns in ZONE_NAMESPACES for ns, _ in _rule_tables(rule))
+    ]
 
 
 def _check_contracts_for_zone(zone: str) -> bool:
@@ -927,6 +986,8 @@ def _print_summary(result: PipelineResult) -> None:
     print(f"Pipeline Run: {result.run_id}")
     print(f"Status: {result.status}")
     print(f"Duration: {result.duration_seconds:.1f}s")
+    if result.error:
+        print(f"Error: {result.error}")
     print()
 
     for zone_name, zr in result.zones.items():
@@ -950,10 +1011,9 @@ def _print_summary(result: PipelineResult) -> None:
         print(f"\n  Golden datasets: verification failed: {gr.error}")
     if result.unassigned_rules:
         print(
-            f"\n  Warning: {len(result.unassigned_rules)} DQ rule(s) reference tables in no "
-            f"pipeline zone and were not run: {', '.join(result.unassigned_rules)}. "
-            f"Declare their namespace in domain/manifest.yaml (a source namespace or a "
-            f"step target_table)."
+            f"\n  Warning: {len(result.unassigned_rules)} DQ rule(s) read no bronze, silver, gold "
+            f"or mcp table, so no zone gate runs them: {', '.join(result.unassigned_rules)}. "
+            f"Name the table they check as <zone>.<table>."
         )
 
 

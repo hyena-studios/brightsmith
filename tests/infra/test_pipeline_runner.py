@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from brightsmith.run import (
     EXIT_CONFIG_ERROR,
     EXIT_DQ_FAILURE,
@@ -89,11 +91,13 @@ def test_dry_run_skips_execution():
     assert result.zones["bronze"].status == "SKIPPED"
 
 
-def test_validate_only_with_no_zones():
-    """Validate-only with explicit empty zones should still work."""
+def test_validate_only_with_no_zones_is_a_config_error():
+    """Validating nothing used to exit 0 with SUCCESS, so an empty project
+    looked healthy under --validate-only."""
     result = run_pipeline(zones=[], validate_only=True)
     result.finalize()
-    assert result.exit_code == EXIT_SUCCESS
+    assert result.exit_code == EXIT_CONFIG_ERROR
+    assert "No pipeline zones are registered" in result.error
 
 
 def test_json_output_format_valid():
@@ -305,39 +309,39 @@ _FAILING_P0 = {
 }
 
 
-def test_p0_on_non_medallion_namespace_fails_its_zone(tmp_path):
-    """2026-09-08 audit, P0: a failing P0 on `consumable.*` passed every zone
-    because only bronze/silver/gold/mcp counted as namespaces. The manifest
-    puts consumable in gold, so the gold gate must run the rule and fail."""
-    _seed_table(tmp_path, "consumable")
-    _write_zone_manifest(tmp_path, "gold", "consumable.seed_facts")
-    _write_rules(tmp_path, [_FAILING_P0], tables=["consumable.seed_facts"])
-
-    proc = _run_runner(tmp_path, "--zone", "gold")
-    assert proc.returncode == EXIT_DQ_FAILURE, proc.stdout + proc.stderr
-    assert "CONS-FAIL" in proc.stdout, proc.stdout
-
-
-def test_rule_in_no_zone_is_reported_not_dropped(tmp_path):
-    """A rule whose namespace no zone claims cannot be run by any gate; the
-    run says so by name instead of passing silently."""
+def test_p0_on_non_zone_namespace_is_refused_not_skipped(tmp_path):
+    """A failing P0 on `consumable.*` used to pass every zone, because no zone
+    gate ran it. The namespace is the zone now, so the rule is refused as a
+    config error that names it and the table."""
     _seed_table(tmp_path, "consumable")
     _write_noop_manifest(tmp_path)
     _write_rules(tmp_path, [_FAILING_P0], tables=["consumable.seed_facts"])
 
+    proc = _run_runner(tmp_path, "--zone", "bronze")
+    assert proc.returncode == EXIT_CONFIG_ERROR, proc.stdout + proc.stderr
+    assert "CONS-FAIL" in proc.stderr and "consumable.seed_facts" in proc.stderr
+
+
+def test_rule_in_no_zone_is_reported_not_dropped(tmp_path):
+    """A rule that reads no zone table cannot be run by any gate; the run says
+    so by name instead of passing silently."""
+    _write_noop_manifest(tmp_path)
+    rule = {**_FAILING_P0, "rule_id": "NO-TABLE", "sql": "SELECT 1 WHERE false"}
+    _write_rules(tmp_path, [rule], tables=[])
+
     proc = _run_runner(tmp_path, "--zone", "bronze", "--output", "json")
     assert proc.returncode == EXIT_SUCCESS, proc.stdout + proc.stderr
-    assert json.loads(proc.stdout)["unassigned_rules"] == ["CONS-FAIL"]
+    assert json.loads(proc.stdout)["unassigned_rules"] == ["NO-TABLE"]
 
 
-def test_namespace_in_two_zones_is_a_config_error(tmp_path):
-    """A step in gold targeting `silver.x` would run silver's rules in gold's gate."""
+def test_step_targeting_another_zone_is_a_config_error(tmp_path):
+    """A step in gold targeting `silver.x` would put silver's table in gold's gate."""
     _seed_table(tmp_path, "silver")
     _write_zone_manifest(tmp_path, "gold", "silver.seed_facts")
 
     proc = _run_runner(tmp_path, "--zone", "gold")
     assert proc.returncode == EXIT_CONFIG_ERROR, proc.stdout + proc.stderr
-    assert "Namespace 'silver'" in proc.stderr
+    assert "silver.seed_facts" in proc.stderr and "zone 'gold'" in proc.stderr
 
 
 def test_validate_only_runs_real_dq(tmp_path):
@@ -439,13 +443,13 @@ def test_registered_zone_value_error_yields_failed_in_process(tmp_path):
 
 
 def test_unregistered_zone_still_skipped_in_process():
-    """In-process equivalent: an unregistered zone must yield SKIPPED via
-    run_pipeline(), not FAILED.
+    """In-process equivalent: in a project that registers other zones, an
+    unregistered zone must yield SKIPPED via run_pipeline(), not FAILED.
     """
     from unittest.mock import patch
 
     with (
-        patch("brightsmith.run._ZONE_REGISTRY", {}),
+        patch("brightsmith.run._ZONE_REGISTRY", {"bronze": ["dummy:main"]}),
         patch("brightsmith.run._load_zone_registry"),
         patch("brightsmith.run._preflight_relocation"),
     ):
@@ -453,3 +457,82 @@ def test_unregistered_zone_still_skipped_in_process():
 
     assert result.zones["silver"].status == "SKIPPED"
     assert result.exit_code == EXIT_SUCCESS
+
+
+# ---------------------------------------------------------------------------
+# A project with nothing registered fails loudly, naming the file to fix
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def isolated_root(tmp_path):
+    """Point config at tmp_path for one test, then restore it."""
+    import brightsmith.config as config
+
+    saved = config.get_config()
+    config.configure(project_root=tmp_path)
+    yield tmp_path
+    config.configure(
+        project_root=saved.project_root,
+        project_name=saved.project_name,
+        require_human_approval=saved.require_human_approval,
+    )
+
+
+def test_no_manifest_explicit_zone_is_config_error_with_reason(isolated_root, capsys):
+    """A fresh scaffold has no manifest. `--zone bronze` used to report SUCCESS
+    with the zone SKIPPED, so an empty project looked healthy."""
+    from unittest.mock import patch
+
+    root = isolated_root
+    with patch("brightsmith.run._ZONE_REGISTRY", {}), patch("brightsmith.run._load_zone_registry"):
+        result = run_pipeline(zones=["bronze"])
+
+    assert result.status == "CONFIG_ERROR"
+    assert result.exit_code == EXIT_CONFIG_ERROR
+    assert result.zones == {}
+    assert str(root / "domain" / "manifest.yaml") in result.error
+    assert "init --example" in result.error
+    assert result.error in capsys.readouterr().err
+    assert result.to_dict()["error"] == result.error
+
+
+def test_no_manifest_all_zones_is_config_error_with_reason(isolated_root):
+    """`python -m brightsmith.run` with no manifest used to print CONFIG_ERROR
+    and nothing else."""
+    from unittest.mock import patch
+
+    with patch("brightsmith.run._ZONE_REGISTRY", {}), patch("brightsmith.run._load_zone_registry"):
+        result = run_pipeline()
+
+    assert result.status == "CONFIG_ERROR"
+    assert "there is no domain manifest" in result.error
+
+
+def test_manifest_without_pipeline_steps_names_the_missing_section(isolated_root):
+    from unittest.mock import patch
+
+    root = isolated_root
+    (root / "domain").mkdir()
+    (root / "domain" / "manifest.yaml").write_text("name: x\nsources: []\n")
+    with patch("brightsmith.run._ZONE_REGISTRY", {}), patch("brightsmith.run._load_zone_registry"):
+        result = run_pipeline()
+
+    assert result.status == "CONFIG_ERROR"
+    assert "has no `pipeline:` steps" in result.error
+
+
+def test_config_error_reason_is_printed_in_summary(capsys):
+    from brightsmith.run import _print_summary
+
+    result = PipelineResult(status="CONFIG_ERROR", error="No pipeline zones are registered: because.")
+    _print_summary(result)
+    assert "Error: No pipeline zones are registered: because." in capsys.readouterr().out
+
+
+def test_no_manifest_subprocess_exits_4_with_reason(tmp_path):
+    """The exact command a stranger runs first in a fresh scaffold."""
+    proc = _run_runner(tmp_path, "--zone", "bronze")
+    assert proc.returncode == EXIT_CONFIG_ERROR, proc.stdout + proc.stderr
+    assert "No pipeline zones are registered" in proc.stdout + proc.stderr
+    assert "SUCCESS" not in proc.stdout

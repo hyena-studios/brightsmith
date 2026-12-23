@@ -17,7 +17,7 @@ Usage:
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Literal
 
 import duckdb
@@ -25,7 +25,9 @@ import pyarrow as pa
 from pyiceberg.expressions import In
 from pyiceberg.table import Table
 
+from brightsmith.infra.governance_stamp import clear_dq, stamp_contract
 from brightsmith.infra.iceberg_setup import _require_ids, records_to_arrow
+from brightsmith.infra.schema_docs import sync_table_docs
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +69,7 @@ def promote(
     agent_name: str = "",
     on_conflict: OnConflict = "error",
     ignore_fields: tuple[str, ...] = (),
+    input_tables: Sequence[str] = (),
 ) -> dict:
     """Idempotent promote: append new grains, skip identical ones, surface changes.
 
@@ -84,17 +87,28 @@ def promote(
             appends the new ones in a single commit.
         ignore_fields: Extra columns excluded from the payload comparison, on top
             of ``id_field`` and :data:`FRAMEWORK_FIELDS`.
+        input_tables: Fully qualified tables the records were built from (for
+            example ``("silver.orders", "silver.customers")``). Recorded on the
+            promote START lineage event so downstream and blast-radius queries
+            can walk silver and gold; without it the event records no inputs.
 
     Returns:
         ``{"promoted", "skipped", "conflicts", "replaced", "snapshot_id"}``.
         ``skipped`` counts identical records only; ``conflicts`` counts records
         whose values differ from the table (always 0 under ``"error"``).
     """
+    if isinstance(input_tables, str):
+        raise TypeError("input_tables must be a sequence of table names, not a single string")
     if on_conflict not in ("error", "skip", "replace"):
         raise ValueError(f"on_conflict must be 'error', 'skip' or 'replace', not {on_conflict!r}")
     if not records:
         return _result(0, 0, 0, 0, None)
     _require_ids(records, id_field)
+
+    # Keep the schema's column docs and governance properties in step with the
+    # table's data contract.
+    sync_table_docs(table)
+    stamp_contract(table)
 
     table_name = ".".join(table.name())
     excluded = FRAMEWORK_FIELDS | {id_field, *ignore_fields}
@@ -142,13 +156,23 @@ def promote(
             "Promote %s: 0 new rows (%d identical, %d conflicting grain ids)",
             spec_name or table_name, skipped, reported_conflicts,
         )
+        if spec_name:
+            # The run still read its inputs and confirmed the table is current: record it, with 0 rows
+            # written against the snapshot it confirmed, so lineage shows every run and what it read.
+            current = table.current_snapshot()
+            _emit_promote_lineage(
+                table, table_name, spec_name, agent_name, current.snapshot_id if current else None, 0, skipped,
+                input_tables,
+            )
         return _result(0, skipped, reported_conflicts, 0, None)
 
     arrow_rows = incoming.take(pa.array(write_idx, type=pa.int64()))
+    table.refresh()  # so clear_dq sees a DQ status stamped since this table was loaded
     with table.transaction() as tx:
         if replaced:
             tx.delete(_id_in(id_field, replaced))
         tx.append(arrow_rows)
+        clear_dq(tx, table)  # the last DQ run did not check these rows
     table.refresh()
     snapshot = table.current_snapshot()
     snapshot_id = snapshot.snapshot_id if snapshot else None
@@ -159,7 +183,9 @@ def promote(
     )
 
     if spec_name:
-        _emit_promote_lineage(table, table_name, spec_name, agent_name, snapshot_id, len(write_idx), skipped)
+        _emit_promote_lineage(
+            table, table_name, spec_name, agent_name, snapshot_id, len(write_idx), skipped, input_tables
+        )
 
     return _result(len(new_ids), skipped, reported_conflicts, len(replaced), snapshot_id)
 
@@ -233,6 +259,7 @@ def _emit_promote_lineage(
     snapshot_id: int | None,
     row_count: int,
     skipped: int,
+    input_tables: Sequence[str] = (),
 ) -> None:
     """Write promote START/COMPLETE events into the table's own catalog.
 
@@ -245,7 +272,7 @@ def _emit_promote_lineage(
     job = f"promote:{spec_name}"
     run_id = emit_start(
         job_name=job,
-        input_tables=[],
+        input_tables=list(input_tables),
         output_table=table_name,
         producer=producer,
         spec_reference=spec_name,
@@ -261,6 +288,8 @@ def _emit_promote_lineage(
         snapshot_id=snapshot_id,
         row_count=row_count,
         skipped_duplicates=skipped,
+        spec_reference=spec_name,
+        agent_id=agent_name or None,
         catalog=table.catalog,
         strict=True,
     )

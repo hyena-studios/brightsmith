@@ -89,6 +89,13 @@ class BaseSystemPrompt:
         ))
 
         sections.append(PromptSection(
+            name="tool_choice",
+            title="Choosing a Tool",
+            builder=self._build_tool_choice_section,
+            priority=4,
+        ))
+
+        sections.append(PromptSection(
             name="dq_summary",
             title="Data Quality Summary",
             builder=self._build_dq_section,
@@ -168,6 +175,33 @@ class BaseSystemPrompt:
             # Missing/unreadable contract dir → omit this optional section. A
             # logic bug raises a different type and is caught+logged by build().
             return ""
+
+    def _build_tool_choice_section(self) -> str:
+        """When the server lists ``query_sql`` beside its domain tools, say what
+        each is for (docs/specs/mcp-governed-sql-tool.md WP-2). Empty otherwise."""
+        if self.server is None:
+            return ""
+        names = [t.name for t in self.server._all_tools()]
+        if "query_sql" not in names:
+            return ""
+        framework = {t.name for t in self.server._framework_tools()}
+        domain = [n for n in names if n not in framework]
+        lines = []
+        if domain:
+            lines.append(
+                f"- The domain tools ({', '.join(f'`{n}`' for n in domain)}) answer the questions they were "
+                "designed for, with formatting, caveats and refusals built in. Use them when they fit the question."
+            )
+        lines += [
+            "- `query_sql` runs read-only SQL over the same governed tables. Use it for anything the domain "
+            "tools cannot answer.",
+            "- When a domain tool refuses or withholds a value, its notice says why. If you then answer from "
+            "SQL, carry that reason into your answer rather than presenting the figure as unqualified.",
+            "- Column and table descriptions are in the SQL catalog (`duckdb_columns()`, `duckdb_tables()`); "
+            "a column's comment ends with its flags (`[CDE]`, `[PII]`, `[term: <id>]`). "
+            "`get_semantic_model` gives join keys and metric definitions.",
+        ]
+        return "\n".join(lines)
 
     def _build_dq_section(self) -> str:
         """Build DQ summary from scorecards."""

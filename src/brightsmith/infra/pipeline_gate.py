@@ -751,8 +751,14 @@ class PipelineGate:
                             f"Cannot verify there are no PENDING CAB decisions."
                         )
 
-        # Warehouse population: verify tables exist in the persistent Iceberg catalog
-        issues.extend(self._validate_warehouse_population(zone))
+        # Warehouse population: verify tables exist in the persistent Iceberg catalog.
+        # An MCP spec writes no tables of its own: it serves gold, and its output
+        # is the eval set that proves what the server returns.
+        if zone == "mcp":
+            issues.extend(self._validate_warehouse_population("gold"))
+            issues.extend(self._validate_mcp_eval())
+        else:
+            issues.extend(self._validate_warehouse_population(zone))
 
         return issues
 
@@ -778,6 +784,22 @@ class PipelineGate:
             if any(rule.get("spec") == self.spec for rule in data.get("rules", [])):
                 return True
         return False
+
+    def _validate_mcp_eval(self) -> list[str]:
+        """An MCP spec must ship its eval set: data/ai_ready/eval/<spec>-eval.json with >= 1 case."""
+        from brightsmith.config import PROJECT_ROOT
+
+        eval_file = PROJECT_ROOT / "data" / "ai_ready" / "eval" / f"{self.spec}-eval.json"
+        if not eval_file.exists():
+            return [f"Eval set missing for mcp spec: {eval_file}. The MCP spec must ship the cases it is tested on."]
+        try:
+            data = json.loads(eval_file.read_text())
+        except (json.JSONDecodeError, OSError) as e:
+            return [f"Eval set could not be read as JSON: {eval_file} ({e})"]
+        cases = data.get("cases", []) if isinstance(data, dict) else data
+        if not cases:
+            return [f"Eval set has no cases: {eval_file}"]
+        return []
 
     def _validate_warehouse_population(self, zone: Zone) -> list[str]:
         """Verify that the pipeline has written tables to the persistent warehouse.
@@ -812,13 +834,11 @@ class PipelineGate:
             from brightsmith.infra.zones import zone_namespaces
 
             namespaces = [ns[0] for ns in catalog.list_namespaces()]
-            # The zone's tables may live in other namespaces (consumable.* for
-            # gold); the manifest says which (2026-09-08 audit, item 13).
+            # The namespace is the zone (roadmap item 13).
             zone_ns = sorted(zone_namespaces(zone) & set(namespaces))
             if not zone_ns:
                 issues.append(
-                    f"No namespace of zone '{zone}' ({', '.join(sorted(zone_namespaces(zone)))}) "
-                    f"found in Iceberg catalog — pipeline has not written to the "
+                    f"Namespace '{zone}' not found in Iceberg catalog — pipeline has not written to the "
                     f"persistent warehouse. Available namespaces: {namespaces}"
                 )
                 return issues

@@ -1,10 +1,10 @@
 {
-  "name": "brightsmith-local",
+  "name": "brightsmith",
   "owner": {
-    "name": "jcernauske"
+    "name": "Hyena Studios"
   },
   "metadata": {
-    "description": "Local marketplace for the Brightsmith plugin",
+    "description": "Marketplace for the Brightsmith Claude Code plugin",
     "version": "0.5.0"
   },
   "plugins": [
@@ -14,7 +14,7 @@
       "description": "Brightsmith — AI agent data pipeline framework. Bronze → Silver → Gold → MCP with full governance.",
       "version": "0.5.0",
       "author": {
-        "name": "jcernauske"
+        "name": "Jeff Cernauske"
       }
     }
   ]

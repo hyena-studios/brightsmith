@@ -57,6 +57,17 @@ Every run MUST violate all 10:
 3. Always produce a complete manifest — every corruption must be recorded
 4. Cap injection rate at 5-10% of source rows
 
+## Resource Rules — NON-NEGOTIABLE
+
+Each cycle holds a full copy of the table in memory. Running cycles at once has crashed a laptop (six parallel cycles over a 139k-row table: a dozen Python processes at 3-4 GB each).
+
+1. **Use only the CLI below.** Never write your own harness, script or loop in Python to inject, copy tables or run rules. Never import the chaos monkey or `dq_runner` to drive them yourself, and never load a table into Python yourself.
+2. **One cycle at a time, one step at a time.** Run inject, then `dq_runner run --shadow`, then reconcile, each to completion, before starting the next. No `ProcessPoolExecutor`, threads, `&`, `xargs -P`, background shells or parallel tool calls for any of them.
+3. **If a command is refused**, either because another shadow run is in progress or because free memory is below the floor, STOP and report it to the orchestrator. Do not retry in a loop, lower the floor, delete the lock file, or work around it.
+4. **Clean up** each cycle's shadow table (`cleanup`) once it is reconciled.
+
+The framework enforces 2 and part of 3: only one shadow run per project can hold the slot (`data/.shadow-run.lock`), and a run refuses to start below `BRIGHTSMITH_CHAOS_MIN_FREE_MB` (default 2048) of available memory.
+
 ## 5-Cycle Adversarial Hardening Protocol
 
 When invoked in the pipeline, run the following loop:

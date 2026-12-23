@@ -1,0 +1,31 @@
+# Example domain manifest, written by `python -m brightsmith.setup init --example`.
+#
+# A working starting point: one source and two pipeline steps.
+# `python -m brightsmith.run` ingests the example's inline rows into
+# bronze.example_facts, then promotes them into gold.example_summary, the table
+# the MCP server serves (it serves gold and governance tables only). Replace the
+# source, ingestor and gold step with your own; the shapes stay the same. The
+# scripts/consumer_journey_smoke.sh CI job runs exactly this project.
+#
+# The namespace is the zone: sources land in bronze, and each step writes only
+# to its own zone's namespace (a gold step writes gold.<table>).
+
+name: example-domain
+version: "1.0"
+description: "Example domain pack: one source, inline data, no network"
+
+sources:
+  - name: example_source
+    source_config: domain/sources/example_source.yaml
+
+# Flat pipeline shape: one step per zone. `module` is a file path resolved
+# against the project root (a dotted import path also works). For several
+# steps per zone, use the nested `pipeline: {zones: {zone: [steps]}}` shape.
+pipeline:
+  bronze:
+    module: src/bronze/example_ingestor.py
+    function: main
+  gold:
+    module: src/gold/example_summary.py
+    function: main
+    target_table: gold.example_summary

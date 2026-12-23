@@ -37,8 +37,8 @@ release (0.6, 0.7, …) may change behavior or file formats, and the CHANGELOG
 marks every such change **BREAKING** with a migration note.
 
 - **0.6.0: the P0 gate protects the data, not just the run.** Items 11 and 13.
-  A failing P0 rule stops a write before any reader can see it, on tables in any
-  namespace.
+  A failing P0 rule stops a write before any reader can see it, and a rule on a
+  table outside the four zones is refused rather than skipped.
 - **1.0.0: the formats you write are frozen.** Most of what a Brightsmith user
   authors is files: DQ rules, the manifest and source YAML, data contracts,
   golden datasets. 1.0 ships when those stop changing, which means items 12
@@ -62,7 +62,7 @@ See [CONTRIBUTING.md](../CONTRIBUTING.md) for setup and the test bar.
 ## Shipped in 0.5: silent failures made loud
 
 Each of these used to report a wrong result exactly like a correct one.
-Spec: [`consumer-audit-phase0-silent-failures.md`](specs/consumer-audit-phase0-silent-failures.md).
+Spec: [`silent-failures-made-loud.md`](specs/silent-failures-made-loud.md).
 
 1. **Relocation guard keys on the baked path prefix.** A copied project can no
    longer read or write its original's warehouse.
@@ -100,12 +100,13 @@ Spec: [`consumer-audit-phase0-silent-failures.md`](specs/consumer-audit-phase0-s
     string grammar. NULL and unparseable results are errors, never passes. The
     runner, chaos reconciliation and contract `dq_p0` checks share one evaluator,
     and zero matched rules on a populated zone is a failure.
-13. **Namespaces come from the manifest and catalog.** *(Implemented, in review.)*
-    Zone membership is declared by the manifest's source namespaces and step
-    targets, so tables in any namespace (`raw`, `base`, `consumable`, …) are gated
-    by the zone that writes them. The alias migration renames catalog tables along
-    with rule text and refuses to run on collisions.
-    Spec: [`consumer-audit-item13-zone-namespaces.md`](specs/consumer-audit-item13-zone-namespaces.md).
+13. **The namespace is the zone.** *(Implemented, in review.)* Pipeline tables
+    live only in `bronze`, `silver`, `gold` and `mcp`. A source, pipeline step or
+    DQ rule that names any other namespace is a config error naming the rename,
+    so no rule can be silently left out of every gate. Rule table references come
+    from DuckDB's parser, so a subquery named like a zone is never a table. The
+    MCP server serves gold and governance tables only.
+    Spec: [`zone-namespaces.md`](specs/zone-namespaces.md).
 14. **`validate` checks the table, not the paperwork.** For each output table:
     contract schema match, grain, and row count; a schema change without a
     contract version bump fails. The per-spec output-hash freeze is retired.

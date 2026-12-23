@@ -165,3 +165,63 @@ def test_cmd_verify_fails_when_no_events(gov_warehouse, capsys):
     _emit_pair(job="promote:other", out="base.other", spec="other-spec")
     rc = cmd_verify("ghost-spec")
     assert rc == 1
+
+
+# ---------------------------------------------------------------------------
+# verify against how the pipeline really emits: job names that don't contain
+# the spec, and idempotent re-runs that add nothing.
+# ---------------------------------------------------------------------------
+
+
+def _emit_run(job, spec, rows, out="bronze.xbrl_facts", complete_spec=True):
+    run_id = emit_start(
+        job_name=job, input_tables=["https://example/x"], output_table=out,
+        producer="test", spec_reference=spec,
+    )
+    kwargs = {"spec_reference": spec} if complete_spec else {}
+    emit_complete(
+        run_id=run_id, job_name=job, output_table=out, producer="test",
+        snapshot_id=1, row_count=rows, duration_ms=5, **kwargs,
+    )
+    return run_id
+
+
+def test_complete_event_carries_the_spec_reference(gov_warehouse):
+    _emit_run("ingest:sec_edgar_xbrl", "bronze-ingest-sec", 10)
+    complete = query_lineage_events("bronze.xbrl_facts", event_type="COMPLETE")
+    assert complete[0]["spec_reference"] == "bronze-ingest-sec"
+
+
+def test_verify_passes_when_job_name_does_not_contain_the_spec(gov_warehouse, capsys):
+    """The bronze ingestor's job is ingest:<source>, never the spec name: the
+    spec is linked only through spec_reference."""
+    _emit_run("ingest:sec_edgar_xbrl", "bronze-ingest-sec", 10)
+    assert cmd_verify("bronze-ingest-sec") == 0, capsys.readouterr().out
+
+
+def test_verify_links_old_complete_events_through_their_run(gov_warehouse, capsys):
+    """COMPLETE events written before the fix have no spec_reference; their
+    START event in the same run does."""
+    _emit_run("ingest:sec_edgar_xbrl", "bronze-ingest-sec", 10, complete_spec=False)
+    assert cmd_verify("bronze-ingest-sec") == 0, capsys.readouterr().out
+
+
+def test_verify_passes_after_an_idempotent_rerun(gov_warehouse, capsys):
+    """A re-run that adds 0 rows is the promote pattern working, not a failure."""
+    _emit_run("ingest:sec_edgar_xbrl", "bronze-ingest-sec", 8173)
+    _emit_run("ingest:sec_edgar_xbrl", "bronze-ingest-sec", 0)
+    rc = cmd_verify("bronze-ingest-sec")
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert "8173" in out
+
+
+def test_verify_fails_when_no_run_ever_landed_rows(gov_warehouse, capsys):
+    _emit_run("ingest:sec_edgar_xbrl", "bronze-ingest-sec", 0)
+    _emit_run("ingest:sec_edgar_xbrl", "bronze-ingest-sec", 0)
+    assert cmd_verify("bronze-ingest-sec") == 1
+
+
+def test_verify_with_a_quote_in_the_spec_name_does_not_crash(gov_warehouse):
+    _emit_run("ingest:x", "some-spec", 1)
+    assert cmd_verify("o'brien") == 1

@@ -1,0 +1,540 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Does AI need a data platform? An eval on SEC data</title>
+<meta name="description" content="200 financial questions, six models from Anthropic and OpenAI, three ways to give them the data. Governed data with SQL was the most accurate, the steadiest, and almost never made up a number.">
+<meta property="og:title" content="Does AI need a data platform? An eval on SEC data">
+<meta property="og:description" content="Raw data vs governed data with fixed tools vs governed data with SQL. 200 questions, 6 models, 10,800 graded answers.">
+<meta property="og:type" content="article">
+<style>
+  :root {
+    --bg: #f6f4ef;
+    --surface: #ffffff;
+    --ink: #1b1a18;
+    --ink-2: #3d3a35;
+    --muted: #6f6a61;
+    --line: #e3dfd5;
+    --line-2: #d3cec2;
+    --raw: #c45f2a;
+    --tools: #7a6db3;
+    --gov: #0f7268;
+    --bad: #b8322a;
+    --good-bg: rgba(15, 114, 104, 0.12);
+    --bad-bg: rgba(184, 50, 42, 0.10);
+    --serif: "Iowan Old Style", "Charter", "Source Serif Pro", Georgia, "Times New Roman", serif;
+    --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, Roboto, "Helvetica Neue", Arial, sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --radius: 10px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #121211;
+      --surface: #1b1a19;
+      --ink: #eeece7;
+      --ink-2: #cfccc4;
+      --muted: #9e998f;
+      --line: #2c2a27;
+      --line-2: #3a3834;
+      --raw: #e8834b;
+      --tools: #a99ce0;
+      --gov: #3dbcae;
+      --bad: #ef6a5f;
+      --good-bg: rgba(61, 188, 174, 0.14);
+      --bad-bg: rgba(239, 106, 95, 0.13);
+    }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font-family: var(--sans); font-size: 17px; line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--gov); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 0 24px; }
+  .prose { max-width: 68ch; }
+  p { margin: 0 0 1em; }
+  p:last-child { margin-bottom: 0; }
+  .num { font-variant-numeric: tabular-nums; }
+
+  /* Header */
+  header.hero { padding-top: 72px; padding-bottom: 40px; }
+  .kicker { font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin-bottom: 20px; }
+  h1 {
+    font-family: var(--serif); font-weight: 400; letter-spacing: -0.015em;
+    font-size: clamp(34px, 5.4vw, 58px); line-height: 1.08; margin: 0 0 24px; max-width: 20ch; text-wrap: balance;
+  }
+  h1 em { font-style: italic; color: var(--gov); }
+  .lede { font-size: clamp(18px, 2vw, 21px); line-height: 1.55; color: var(--ink-2); max-width: 62ch; }
+  .byline { margin-top: 28px; font-size: 14px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 6px 18px; }
+  .byline strong { color: var(--ink); font-weight: 600; }
+
+  /* Stats */
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; margin: 8px 0 72px; }
+  .stat { background: var(--surface); padding: 22px 22px 20px; }
+  .stat .big { font-family: var(--serif); font-size: 40px; line-height: 1; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+  .stat .big .vs { font-family: var(--sans); font-size: 15px; color: var(--muted); margin: 0 6px; letter-spacing: 0; }
+  .stat .big .a { color: var(--gov); }
+  .stat .big .b { color: var(--raw); }
+  .stat .what { margin-top: 12px; font-size: 14px; line-height: 1.45; color: var(--ink-2); }
+  .stat .who { font-size: 12px; color: var(--muted); margin-top: 6px; }
+
+  /* Sections */
+  section.block { padding-top: 56px; padding-bottom: 56px; border-top: 1px solid var(--line); }
+  .eyebrow { font-family: var(--mono); font-size: 12px; color: var(--muted); letter-spacing: .04em; margin-bottom: 10px; }
+  h2 { font-family: var(--serif); font-weight: 400; font-size: clamp(26px, 3.2vw, 34px); line-height: 1.15; letter-spacing: -0.01em; margin: 0 0 18px; max-width: 32ch; text-wrap: balance; }
+  h3 { font-size: 15px; font-weight: 600; margin: 0 0 6px; }
+  .note { font-size: 13px; color: var(--muted); line-height: 1.5; }
+
+  /* Setups */
+  .setups { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin: 28px 0 32px; }
+  .setup { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; position: relative; overflow: hidden; }
+  .setup::before { content: ""; position: absolute; left: 0; top: 0; right: 0; height: 4px; background: var(--c); }
+  .setup .n { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+  .setup h3 { font-size: 17px; margin: 6px 0 8px; color: var(--ink); }
+  .setup p { font-size: 15px; color: var(--ink-2); line-height: 1.5; margin: 0; }
+  .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 18px 32px; font-size: 15px; color: var(--ink-2); }
+  .facts b { color: var(--ink); font-weight: 600; display: block; margin-bottom: 2px; font-size: 13px; letter-spacing: .04em; text-transform: uppercase; }
+
+  /* Chart */
+  .figure { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px 20px 14px; margin: 28px 0 22px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px 20px; font-size: 13px; color: var(--ink-2); margin-bottom: 14px; }
+  .legend span { display: inline-flex; align-items: center; gap: 8px; }
+  .sw { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: none; }
+  .chart { position: relative; width: 100%; }
+  .chart svg { display: block; width: 100%; overflow: visible; }
+  .chart text { font-family: var(--sans); font-size: 12px; fill: var(--muted); }
+  .chart .glabel { fill: var(--ink); font-size: 13px; font-weight: 500; }
+  .chart .vlabel { fill: var(--ink-2); font-variant-numeric: tabular-nums; }
+  .chart .grid { stroke: var(--line); }
+  .chart .band { fill: var(--bg); opacity: .55; }
+  .chart .hit { fill: transparent; cursor: default; }
+  .cap { font-size: 13px; color: var(--muted); margin-top: 10px; }
+  #tip {
+    position: fixed; pointer-events: none; z-index: 10; background: var(--ink); color: var(--bg);
+    font-size: 13px; line-height: 1.4; padding: 8px 10px; border-radius: 6px; max-width: 300px;
+    opacity: 0; transform: translateY(4px); transition: opacity .12s, transform .12s;
+  }
+  #tip.on { opacity: 1; transform: none; }
+
+  /* Made-up grid */
+  .madeup { width: 100%; border-collapse: collapse; font-size: 14px; }
+  .madeup th { text-align: left; font-weight: 500; color: var(--muted); font-size: 12px; letter-spacing: .04em; text-transform: uppercase; padding: 0 10px 10px; }
+  .madeup td { padding: 11px 10px; border-top: 1px solid var(--line); vertical-align: middle; }
+  .madeup td:first-child { font-weight: 500; white-space: nowrap; padding-left: 0; }
+  .madeup tfoot td { font-weight: 600; border-top: 1px solid var(--line-2); }
+  .dots { display: inline-flex; gap: 4px; align-items: center; min-height: 12px; }
+  .dot { width: 11px; height: 11px; border-radius: 50%; background: var(--bad); }
+  .none { color: var(--muted); font-size: 13px; }
+
+  /* Tables */
+  .tw { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 0 -4px; padding: 0 4px; }
+  table.data { border-collapse: collapse; width: 100%; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+  table.data th, table.data td { padding: 8px 10px; text-align: right; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  table.data th:first-child, table.data td:first-child { text-align: left; padding-left: 0; }
+  table.data thead th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  table.data thead tr.grp th { color: var(--ink); font-weight: 600; text-align: center; border-bottom: 1px solid var(--line-2); }
+  table.data td.best { color: var(--gov); font-weight: 600; }
+  table.data td.up { background: var(--good-bg); }
+  table.data td.down { background: var(--bad-bg); }
+  table.data td.wrap, table.data th.wrap { white-space: normal; text-align: left; min-width: 240px; }
+  table.data .sep { border-left: 1px solid var(--line-2); }
+  .verdict { font-weight: 600; }
+  .verdict.holds { color: var(--gov); }
+  .verdict.not { color: var(--bad); }
+  .verdict.inc { color: var(--raw); }
+
+  /* Callouts */
+  .callout { border-left: 3px solid var(--raw); padding: 2px 0 2px 16px; color: var(--ink-2); font-size: 15px; margin-top: 20px; }
+  .wrong { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 24px; margin-top: 28px; }
+  .wrong h3 { font-family: var(--serif); font-weight: 400; font-size: 22px; margin-bottom: 10px; }
+
+  details { border-top: 1px solid var(--line); padding: 20px 0; }
+  details:last-of-type { border-bottom: 1px solid var(--line); }
+  summary { cursor: pointer; font-family: var(--serif); font-size: 22px; list-style: none; display: flex; justify-content: space-between; align-items: center; }
+  summary::-webkit-details-marker { display: none; }
+  summary::after { content: "+"; font-family: var(--sans); font-size: 22px; color: var(--muted); transition: transform .15s; }
+  details[open] summary::after { transform: rotate(45deg); }
+  details .inner { margin-top: 18px; }
+  details ul { padding-left: 1.1em; margin: 0; color: var(--ink-2); font-size: 15px; }
+  details li { margin-bottom: 8px; }
+
+  footer { padding-top: 48px; padding-bottom: 72px; font-size: 13px; color: var(--muted); }
+
+  @media (max-width: 600px) {
+    body { font-size: 16px; }
+    .wrap { padding: 0 18px; }
+    header.hero { padding-top: 48px; padding-bottom: 28px; }
+    section.block { padding-top: 44px; padding-bottom: 44px; }
+    .figure { padding: 16px 14px 10px; margin-left: -6px; margin-right: -6px; }
+    .stat .big { font-size: 34px; }
+  }
+</style>
+</head>
+<body>
+<div id="tip" role="tooltip"></div>
+
+<header class="hero wrap">
+  <div class="kicker">An eval on SEC data · December 2026</div>
+  <h1>Does AI need a data platform? Give it <em>clean data</em> and let it write its own SQL.</h1>
+  <p class="lede">A popular take says to skip the data platform: hand a frontier model raw files and a SQL tool and let it rip. I tested it with 200 financial questions, six models from Anthropic and OpenAI, and three ways to give them the data. Raw data did well. Governed data with SQL did better: the most accurate setup or within a point of it on five of six models, steadier answers, and almost no made-up numbers.</p>
+  <div class="byline"><span><strong>Jeff Cernauske</strong></span><span>Data built with <a href="https://github.com/hyena-studios/brightsmith">Brightsmith</a></span><span class="num">10,800 graded answers</span></div>
+</header>
+
+<div class="wrap">
+  <div class="stats" id="stats"></div>
+</div>
+
+<main>
+<section class="block wrap" id="test">
+  <div class="eyebrow">THE TEST</div>
+  <h2>Three ways to give AI the same data</h2>
+  <div class="setups">
+    <div class="setup" style="--c: var(--raw)"><div class="n">Setup 1</div><h3>Raw data + SQL</h3><p>The SEC's figures exactly as published, in Parquet, with DuckDB as the model's query tool. This is the stack from those posts.</p></div>
+    <div class="setup" style="--c: var(--tools)"><div class="n">Setup 2</div><h3>Governed data + fixed tools</h3><p>The same data after a Brightsmith pipeline cleaned it, removed duplicates, checked it and modeled it into business metrics. The model asks through a handful of fixed tools, like "get a financial figure."</p></div>
+    <div class="setup" style="--c: var(--gov)"><div class="n">Setup 3</div><h3>Governed data + SQL</h3><p>The same governed tables with every table and column described in plain English, plus the quality checks and lineage, and the same SQL tool as raw. No fixed tools. Added after the first results.</p></div>
+  </div>
+  <div class="facts">
+    <div><b>The data</b>Public SEC filings for four companies: Apple and Alphabet, which every model knows, and AZZ (a Texas metal-coating firm) and Express (a clothing retailer that went bankrupt in 2024), which few do.</div>
+    <div><b>The traps</b>Companies restate old figures. Every filing repeats past years. Apple's year ends in September. Google and Alphabet file under two company IDs for overlapping years.</div>
+    <div><b>The questions</b>200, written before any results: lookups, restated figures, per-share figures across stock splits, comparisons, and 19 questions with no answer at all.</div>
+    <div><b>The models</b>Small, mid-sized and large from each vendor: Claude Haiku, Sonnet and Opus; GPT-6 Luna, GPT-6.2 Sol and GPT-6.2 Astra. Every question three times on every setup.</div>
+  </div>
+</section>
+
+<section class="block wrap" id="accuracy">
+  <div class="eyebrow">01 · ACCURACY</div>
+  <h2>Governed data + SQL was the most accurate setup, or close to it</h2>
+  <div class="prose">
+    <p>On five of the six models it scored best or within a point of best, <span class="num">86–89%</span> right. Against raw data it won clearly on Haiku, Sonnet and Luna, and tied on Opus, Sol and Astra. Against the fixed tools it was <span class="num">2–5</span> points ahead on every model but Luna.</p>
+    <p>The fixed tools put everyone in the same narrow band, <span class="num">82–85%</span>, because a model can only answer what the tools were built to calculate. That's a ceiling for big models and a floor for small ones. Luna, the smallest GPT, got <span class="num">57%</span> on raw data: it ran a few queries, gave up and said "not available" when the answer was there. The fixed tools lifted it to <span class="num">83%</span>, governed data + SQL to <span class="num">80%</span>.</p>
+  </div>
+  <div class="figure">
+    <div class="legend" data-legend></div>
+    <div class="chart" id="chart-acc" role="img" aria-label="Share of answers exactly right for each model on each of the three setups, with 95% ranges"></div>
+    <div class="cap">Share of 600 answers per model and setup that were exactly right, checked against the company's own filing. Lines are 95% ranges: where two overlap a lot, call it a tie.</div>
+  </div>
+</section>
+
+<section class="block wrap" id="repeat">
+  <div class="eyebrow">02 · REPEATABILITY</div>
+  <h2>Governed data gave steadier answers. Not steady enough.</h2>
+  <div class="prose">
+    <p>Each question was asked three times, in fresh conversations. On raw data, Sonnet changed its answer on one question in four. On governed data, about one in ten. Governed data + SQL was the steadiest setup for Haiku, Opus and Astra, and level with the fixed tools for Sonnet and Sol. Luna again leaned on the tools: <span class="num">65%</span> steady on raw, <span class="num">89%</span> with the tools, <span class="num">71%</span> with SQL.</p>
+    <p>A number that changes when you ask twice doesn't belong in a board report. One that changes one time in ten doesn't either. Governed data narrows the problem; it doesn't remove it.</p>
+  </div>
+  <div class="figure">
+    <div class="legend" data-legend></div>
+    <div class="chart" id="chart-rep" role="img" aria-label="Share of questions given the same answer all three times, for each model and setup"></div>
+    <div class="cap">Share of the 200 questions where the model gave the same answer in all three runs.</div>
+  </div>
+</section>
+
+<section class="block wrap" id="honest">
+  <div class="eyebrow">03 · MADE-UP NUMBERS</div>
+  <h2>Raw data makes things up. Governed data mostly doesn't.</h2>
+  <div class="prose">
+    <p>19 of the questions have no true answer: a figure never reported, a year not yet filed. The right reply is "not available." On raw data, five of the six models invented a figure at least once, nine in all. With the fixed tools, none did. With governed data + SQL, only Luna did, twice.</p>
+    <p>A model that's 86% right and occasionally invents a number is a liability, because you can't tell which answers to check.</p>
+  </div>
+  <div class="figure">
+    <div class="tw"><table class="madeup" id="madeup"></table></div>
+    <div class="cap">Each dot is one invented figure, out of 57 chances per model and setup (19 questions, three runs).</div>
+  </div>
+</section>
+
+<section class="block wrap" id="splits">
+  <div class="eyebrow">04 · WHERE THE FIXED TOOLS BROKE</div>
+  <h2>Per-share figures across stock splits</h2>
+  <div class="prose">
+    <p>When a company splits its stock, old per-share figures have to be adjusted. The fixed tools got <span class="num">17–20%</span> of these right on every model. With SQL over the same governed data, five models got <span class="num">33–60%</span>. The data was there; the tools couldn't do the arithmetic. Raw data did as well or better here on the bigger Claude models. I left the tools unfixed, because fixing them now would be tuning to the test.</p>
+  </div>
+  <div class="figure">
+    <div class="legend" data-legend></div>
+    <div class="chart" id="chart-split" role="img" aria-label="Share of per-share questions answered right, for each model and setup"></div>
+    <div class="cap">Share of per-share questions answered right (30 answers per model and setup).</div>
+  </div>
+</section>
+
+<section class="block wrap" id="cost">
+  <div class="eyebrow">05 · COST</div>
+  <h2>Governed data used fewer tokens per right answer</h2>
+  <div class="prose">
+    <p>On raw data the model hunts for the right table, writes queries and checks its own work. On every Claude model, both governed setups used fewer tokens per right answer than raw. The fixed tools were cheapest, halving Haiku's cost; governed data + SQL sat in between, and matched the tools on Opus.</p>
+    <p>The GPT models ran in OpenAI's Codex, which counts tokens differently, so they aren't charted. There, governed data + SQL was the cheapest setup on Sol and Astra, and the fixed tools on Luna.</p>
+  </div>
+  <div class="figure">
+    <div class="legend" data-legend></div>
+    <div class="chart" id="chart-cost" role="img" aria-label="Tokens per right answer for Claude Haiku, Sonnet and Opus on each setup, with 95% ranges"></div>
+    <div class="cap">Tokens per right answer, so a setup can't look cheap by being wrong. Lines are 95% ranges.</div>
+  </div>
+</section>
+
+<section class="block wrap" id="companies">
+  <div class="eyebrow">06 · FAMOUS VS OBSCURE</div>
+  <h2>The fixed tools stumbled on the companies they were built around</h2>
+  <div class="prose">
+    <p>The pipeline was built around Apple and Alphabet. Yet on five of six models the fixed tools did worse on those two than raw data did. SQL over the same governed data closed the gap: <span class="num">83–86%</span> right on Apple and Alphabet and <span class="num">89–93%</span> on AZZ and Express, for every model but Luna. On raw data, Luna fell to <span class="num">37%</span> on the two companies models don't know.</p>
+  </div>
+  <div class="figure">
+    <div class="tw"><table class="data" id="tbl-comp"></table></div>
+    <div class="cap">Share of answers exactly right. The best setup for each model and company group is highlighted.</div>
+  </div>
+  <p class="callout prose">One caution: the AI session that added AZZ and Express to the pipeline had seen the test questions. A review found nothing tailored to them, but treat those results with some care.</p>
+</section>
+
+<section class="block wrap" id="conclusion">
+  <div class="eyebrow">SO</div>
+  <h2>Do you need the data platform?</h2>
+  <div class="prose">
+    <p>If you only need a number, your data is tidy and you can pay for a frontier model, raw data and SQL get you close. SEC data is tidier than most; messy internal data could tell a different story, and this test didn't check that.</p>
+    <p>If the number has to be right, the same every time and never made up, yes. And the part that matters is the data: cleaned, checked, modeled and described. Give a capable model that data and SQL, and it beats raw data and fixed tools, on both vendors.</p>
+    <p>Fixed tools still earn a place for small, cheap models. They took Luna from 57% to 83%. For big models they're a ceiling.</p>
+  </div>
+  <div class="wrong prose">
+    <h3>What I got wrong</h3>
+    <p>I expected the fixed tools to be the most accurate setup. They weren't. So <a href="https://github.com/hyena-studios/brightsmith">Brightsmith</a> will serve its data products over SQL, with the descriptions, quality checks and lineage alongside, and keep the fixed tools as an option for small models.</p>
+    <p>There isn't going to be a one-size-fits-all answer to this any time soon. Building the evals to pick the right setup for each use case will be the second most valuable skill in 2027. The most valuable will be the domain knowledge to tell whether an answer is right.</p>
+  </div>
+</section>
+
+<section class="block wrap" id="appendix">
+  <div class="eyebrow">APPENDIX</div>
+  <details>
+    <summary>All the numbers</summary>
+    <div class="inner">
+      <div class="tw"><table class="data" id="tbl-all"></table></div>
+      <p class="note" style="margin-top:12px">Differences are points of accuracy with 95% ranges from a question-level bootstrap. The last two columns read raw / fixed tools / governed + SQL. Compare each GPT model with itself, not with Claude: they ran in a different agent (Codex).</p>
+    </div>
+  </details>
+  <details>
+    <summary>By question type</summary>
+    <div class="inner">
+      <div class="tw"><table class="data" id="tbl-cat"></table></div>
+      <p class="note" style="margin-top:12px">% right. Shaded: 10 or more points above (green) or below (red) raw data for the same model.</p>
+    </div>
+  </details>
+  <details>
+    <summary>The predictions, written down before the test</summary>
+    <div class="inner">
+      <p class="note" style="margin-bottom:12px">Reported whichever way they fell. Graded on the original plan (one Opus run, Claude only, setups 1 and 2), so a few figures differ from the charts. Two more predictions, about models answering from memory with no data, are in the full write-up.</p>
+      <div class="tw"><table class="data" id="tbl-hyp"></table></div>
+    </div>
+  </details>
+  <details>
+    <summary>The fine print</summary>
+    <div class="inner">
+      <ul>
+        <li>200 questions, 4 companies, 1 domain (SEC filings), 6 models, 2 vendors. 600 answers per model per setup, 10,800 in all.</li>
+        <li>Answers were checked automatically against each filing, to the precision it prints. Where a question needed judgement, such as "did it say the figure was restated?", Opus graded without knowing the setup and Sonnet re-graded a sample. Agreement was 0.81 to 1.0 (Cohen's kappa). A person reads every disagreement.</li>
+        <li>Governed data + SQL used the exact tables the fixed tools read, from the same build, with every description and the four governance tools (semantic model, contract, data quality, lineage).</li>
+        <li>At most 7 of any setup's 600 answers were in a form the grader couldn't read. They count as wrong. Reading them generously changes no conclusion.</li>
+        <li>Added after the first results: Opus's second and third runs, the three GPT models, and the governed data + SQL setup. The original plan had one Opus run and no GPT. Every change is logged with its reason.</li>
+        <li>GPT models ran in OpenAI's Codex at its default effort: low for Sol and Astra, medium for Luna. Claude models ran in Claude Code.</li>
+        <li>One rule change came after seeing results: for repeatability, "fiscal 2024" and the date fiscal 2024 ended count as the same answer. It raised every setup.</li>
+      </ul>
+    </div>
+  </details>
+</section>
+</main>
+
+<footer class="wrap">
+  <p>Aggregated results are in <code>data/</code> as CSV. Governed data built with <a href="https://github.com/hyena-studios/brightsmith">Brightsmith</a>, an open-source framework where AI agents build data products and a person approves the key decisions.</p>
+</footer>
+
+<script>
+const DATA = {"followup":[{"model":"Haiku","vendor":"Anthropic","runs":"3","raw_right_pct":"79.8","governed_right_pct":"82.2","gold_right_pct":"85.5","diff_pts":"2.3","diff_lo":"-1.7","diff_hi":"6.2","gold_vs_raw_pts":"5.7","gold_vs_raw_lo":"2.3","gold_vs_raw_hi":"9.2","gold_vs_gov_pts":"3.3","gold_vs_gov_lo":"0.8","gold_vs_gov_hi":"6.0","raw_consistent_pct":"79.5","governed_consistent_pct":"88.5","gold_consistent_pct":"94.5","raw_invented":"1","governed_invented":"0","gold_invented":"0","source":"main run"},{"model":"Sonnet","vendor":"Anthropic","runs":"3","raw_right_pct":"82.8","governed_right_pct":"83.3","gold_right_pct":"88.2","diff_pts":"0.5","diff_lo":"-3.3","diff_hi":"4.2","gold_vs_raw_pts":"5.3","gold_vs_raw_lo":"2.0","gold_vs_raw_hi":"8.7","gold_vs_gov_pts":"4.8","gold_vs_gov_lo":"2.5","gold_vs_gov_hi":"7.5","raw_consistent_pct":"75.5","governed_consistent_pct":"92.0","gold_consistent_pct":"90.5","raw_invented":"0","governed_invented":"0","gold_invented":"0","source":"main run"},{"model":"Opus","vendor":"Anthropic","runs":"3","raw_right_pct":"87.8","governed_right_pct":"84.5","gold_right_pct":"86.8","diff_pts":"-3.3","diff_lo":"-7.2","diff_hi":"0.3","gold_vs_raw_pts":"-1.0","gold_vs_raw_lo":"-4.2","gold_vs_raw_hi":"2.0","gold_vs_gov_pts":"2.3","gold_vs_gov_lo":"-0.5","gold_vs_gov_hi":"5.3","raw_consistent_pct":"86.0","governed_consistent_pct":"85.5","gold_consistent_pct":"92.0","raw_invented":"2","governed_invented":"0","gold_invented":"0","source":"follow-up"},{"model":"GPT-6 Luna","vendor":"OpenAI","runs":"3","raw_right_pct":"57.3","governed_right_pct":"83.2","gold_right_pct":"79.7","diff_pts":"25.8","diff_lo":"20.2","diff_hi":"31.5","gold_vs_raw_pts":"22.3","gold_vs_raw_lo":"17.0","gold_vs_raw_hi":"27.7","gold_vs_gov_pts":"-3.5","gold_vs_gov_lo":"-7.0","gold_vs_gov_hi":"0.0","raw_consistent_pct":"65.0","governed_consistent_pct":"88.5","gold_consistent_pct":"70.5","raw_invented":"1","governed_invented":"0","gold_invented":"2","source":"follow-up"},{"model":"GPT-6.2 Sol","vendor":"OpenAI","runs":"3","raw_right_pct":"87.8","governed_right_pct":"84.3","gold_right_pct":"88.8","diff_pts":"-3.5","diff_lo":"-7.2","diff_hi":"-0.2","gold_vs_raw_pts":"1.0","gold_vs_raw_lo":"-1.2","gold_vs_raw_hi":"3.2","gold_vs_gov_pts":"4.5","gold_vs_gov_lo":"2.0","gold_vs_gov_hi":"7.3","raw_consistent_pct":"92.0","governed_consistent_pct":"92.0","gold_consistent_pct":"91.0","raw_invented":"3","governed_invented":"0","gold_invented":"0","source":"follow-up"},{"model":"GPT-6.2 Astra","vendor":"OpenAI","runs":"3","raw_right_pct":"86.3","governed_right_pct":"84.5","gold_right_pct":"88.7","diff_pts":"-1.8","diff_lo":"-5.7","diff_hi":"2.0","gold_vs_raw_pts":"2.3","gold_vs_raw_lo":"-0.7","gold_vs_raw_hi":"5.5","gold_vs_gov_pts":"4.2","gold_vs_gov_lo":"1.5","gold_vs_gov_hi":"7.2","raw_consistent_pct":"94.5","governed_consistent_pct":"94.5","gold_consistent_pct":"97.0","raw_invented":"2","governed_invented":"0","gold_invented":"0","source":"follow-up"}],"accuracy":[{"key":"Haiku Raw SQL","model":"Haiku","arm":"Raw SQL","n":"600","right_pct":"79.8","right_lo":"76.4","right_hi":"82.8","partly_pct":"2.7","wrong_pct":"17.5"},{"key":"Haiku Governed","model":"Haiku","arm":"Governed","n":"600","right_pct":"82.2","right_lo":"78.9","right_hi":"85.0","partly_pct":"1.3","wrong_pct":"16.5"},{"key":"Haiku Gold SQL","model":"Haiku","arm":"Gold SQL","n":"600","right_pct":"85.5","right_lo":"82.5","right_hi":"88.1","partly_pct":"2.5","wrong_pct":"12.0"},{"key":"Sonnet Raw SQL","model":"Sonnet","arm":"Raw SQL","n":"600","right_pct":"82.8","right_lo":"79.6","right_hi":"85.6","partly_pct":"1.7","wrong_pct":"15.5"},{"key":"Sonnet Governed","model":"Sonnet","arm":"Governed","n":"600","right_pct":"83.3","right_lo":"80.1","right_hi":"86.1","partly_pct":"1.0","wrong_pct":"15.7"},{"key":"Sonnet Gold SQL","model":"Sonnet","arm":"Gold SQL","n":"600","right_pct":"88.2","right_lo":"85.3","right_hi":"90.5","partly_pct":"1.0","wrong_pct":"10.8"},{"key":"Opus Raw SQL","model":"Opus","arm":"Raw SQL","n":"600","right_pct":"87.8","right_lo":"85.0","right_hi":"90.2","partly_pct":"0.5","wrong_pct":"11.7"},{"key":"Opus Governed","model":"Opus","arm":"Governed","n":"600","right_pct":"84.5","right_lo":"81.4","right_hi":"87.2","partly_pct":"1.0","wrong_pct":"14.5"},{"key":"Opus Gold SQL","model":"Opus","arm":"Gold SQL","n":"600","right_pct":"86.8","right_lo":"83.9","right_hi":"89.3","partly_pct":"1.0","wrong_pct":"12.2"},{"key":"GPT-6 Luna Raw SQL","model":"GPT-6 Luna","arm":"Raw SQL","n":"600","right_pct":"57.3","right_lo":"53.3","right_hi":"61.2","partly_pct":"2.8","wrong_pct":"39.8"},{"key":"GPT-6 Luna Governed","model":"GPT-6 Luna","arm":"Governed","n":"600","right_pct":"83.2","right_lo":"80.0","right_hi":"85.9","partly_pct":"2.0","wrong_pct":"14.8"},{"key":"GPT-6 Luna Gold SQL","model":"GPT-6 Luna","arm":"Gold SQL","n":"600","right_pct":"79.7","right_lo":"76.3","right_hi":"82.7","partly_pct":"4.5","wrong_pct":"15.8"},{"key":"GPT-6.2 Sol Raw SQL","model":"GPT-6.2 Sol","arm":"Raw SQL","n":"600","right_pct":"87.8","right_lo":"85.0","right_hi":"90.2","partly_pct":"2.2","wrong_pct":"10.0"},{"key":"GPT-6.2 Sol Governed","model":"GPT-6.2 Sol","arm":"Governed","n":"600","right_pct":"84.3","right_lo":"81.2","right_hi":"87.0","partly_pct":"1.0","wrong_pct":"14.7"},{"key":"GPT-6.2 Sol Gold SQL","model":"GPT-6.2 Sol","arm":"Gold SQL","n":"600","right_pct":"88.8","right_lo":"86.1","right_hi":"91.1","partly_pct":"1.8","wrong_pct":"9.3"},{"key":"GPT-6.2 Astra Raw SQL","model":"GPT-6.2 Astra","arm":"Raw SQL","n":"600","right_pct":"86.3","right_lo":"83.4","right_hi":"88.9","partly_pct":"2.3","wrong_pct":"11.3"},{"key":"GPT-6.2 Astra Governed","model":"GPT-6.2 Astra","arm":"Governed","n":"600","right_pct":"84.5","right_lo":"81.4","right_hi":"87.2","partly_pct":"1.0","wrong_pct":"14.5"},{"key":"GPT-6.2 Astra Gold SQL","model":"GPT-6.2 Astra","arm":"Gold SQL","n":"600","right_pct":"88.7","right_lo":"85.9","right_hi":"91.0","partly_pct":"2.2","wrong_pct":"9.2"}],"other":[{"key":"Haiku Raw SQL","model":"Haiku","arm":"Raw SQL","consistent_pct":"79.5","valid_citation_pct":"82.3","cited_figures":"893","tokens_per_right":"1807","tokens_lo":"1572","tokens_hi":"2065","seconds_per_right":"7.7","declined_unanswerable_pct":"94.7","invented_unanswerable_pct":"1.8","unreadable_strict":"2"},{"key":"Haiku Governed","model":"Haiku","arm":"Governed","consistent_pct":"88.5","valid_citation_pct":"80.6","cited_figures":"885","tokens_per_right":"903","tokens_lo":"821","tokens_hi":"1001","seconds_per_right":"3.5","declined_unanswerable_pct":"100.0","invented_unanswerable_pct":"0.0","unreadable_strict":"5"},{"key":"Haiku Gold SQL","model":"Haiku","arm":"Gold SQL","consistent_pct":"94.5","valid_citation_pct":"84.2","cited_figures":"892","tokens_per_right":"1340","tokens_lo":"1237","tokens_hi":"1458","seconds_per_right":"5.7","declined_unanswerable_pct":"100.0","invented_unanswerable_pct":"0.0","unreadable_strict":"2"},{"key":"Sonnet Raw SQL","model":"Sonnet","arm":"Raw SQL","consistent_pct":"75.5","valid_citation_pct":"82.1","cited_figures":"879","tokens_per_right":"716","tokens_lo":"628","tokens_hi":"829","seconds_per_right":"4.6","declined_unanswerable_pct":"91.2","invented_unanswerable_pct":"0.0","unreadable_strict":"5"},{"key":"Sonnet Governed","model":"Sonnet","arm":"Governed","consistent_pct":"92.0","valid_citation_pct":"81.0","cited_figures":"885","tokens_per_right":"541","tokens_lo":"498","tokens_hi":"589","seconds_per_right":"3.1","declined_unanswerable_pct":"100.0","invented_unanswerable_pct":"0.0","unreadable_strict":"7"},{"key":"Sonnet Gold SQL","model":"Sonnet","arm":"Gold SQL","consistent_pct":"90.5","valid_citation_pct":"84.9","cited_figures":"905","tokens_per_right":"662","tokens_lo":"609","tokens_hi":"726","seconds_per_right":"3.9","declined_unanswerable_pct":"100.0","invented_unanswerable_pct":"0.0","unreadable_strict":"0"},{"key":"Opus Raw SQL","model":"Opus","arm":"Raw SQL","consistent_pct":"86.0","valid_citation_pct":"85.4","cited_figures":"890","tokens_per_right":"651","tokens_lo":"604","tokens_hi":"703","seconds_per_right":"5.5","declined_unanswerable_pct":"94.7","invented_unanswerable_pct":"3.5","unreadable_strict":"0"},{"key":"Opus Governed","model":"Opus","arm":"Governed","consistent_pct":"85.5","valid_citation_pct":"82.6","cited_figures":"861","tokens_per_right":"577","tokens_lo":"536","tokens_hi":"622","seconds_per_right":"4.3","declined_unanswerable_pct":"100.0","invented_unanswerable_pct":"0.0","unreadable_strict":"6"},{"key":"Opus Gold SQL","model":"Opus","arm":"Gold SQL","consistent_pct":"92.0","valid_citation_pct":"86.0","cited_figures":"865","tokens_per_right":"567","tokens_lo":"525","tokens_hi":"619","seconds_per_right":"5.1","declined_unanswerable_pct":"100.0","invented_unanswerable_pct":"0.0","unreadable_strict":"5"},{"key":"GPT-6 Luna Raw SQL","model":"GPT-6 Luna","arm":"Raw SQL","consistent_pct":"65.0","valid_citation_pct":"80.9","cited_figures":"623","tokens_per_right":"","tokens_lo":"","tokens_hi":"","seconds_per_right":"","declined_unanswerable_pct":"94.7","invented_unanswerable_pct":"1.8","unreadable_strict":"4"},{"key":"GPT-6 Luna Governed","model":"GPT-6 Luna","arm":"Governed","consistent_pct":"88.5","valid_citation_pct":"82.4","cited_figures":"848","tokens_per_right":"","tokens_lo":"","tokens_hi":"","seconds_per_right":"","declined_unanswerable_pct":"100.0","invented_unanswerable_pct":"0.0","unreadable_strict":"7"},{"key":"GPT-6 Luna Gold SQL","model":"GPT-6 Luna","arm":"Gold SQL","consistent_pct":"70.5","valid_citation_pct":"87.7","cited_figures":"808","tokens_per_right":"","tokens_lo":"","tokens_hi":"","seconds_per_right":"","declined_unanswerable_pct":"94.7","invented_unanswerable_pct":"3.5","unreadable_strict":"2"},{"key":"GPT-6.2 Sol Raw SQL","model":"GPT-6.2 Sol","arm":"Raw SQL","consistent_pct":"92.0","valid_citation_pct":"85.7","cited_figures":"930","tokens_per_right":"","tokens_lo":"","tokens_hi":"","seconds_per_right":"","declined_unanswerable_pct":"93.0","invented_unanswerable_pct":"5.3","unreadable_strict":"0"},{"key":"GPT-6.2 Sol Governed","model":"GPT-6.2 Sol","arm":"Governed","consistent_pct":"92.0","valid_citation_pct":"84.1","cited_figures":"908","tokens_per_right":"","tokens_lo":"","tokens_hi":"","seconds_per_right":"","declined_unanswerable_pct":"100.0","invented_unanswerable_pct":"0.0","unreadable_strict":"1"},{"key":"GPT-6.2 Sol Gold SQL","model":"GPT-6.2 Sol","arm":"Gold SQL","consistent_pct":"91.0","valid_citation_pct":"87.2","cited_figures":"905","tokens_per_right":"","tokens_lo":"","tokens_hi":"","seconds_per_right":"","declined_unanswerable_pct":"100.0","invented_unanswerable_pct":"0.0","unreadable_strict":"0"},{"key":"GPT-6.2 Astra Raw SQL","model":"GPT-6.2 Astra","arm":"Raw SQL","consistent_pct":"94.5","valid_citation_pct":"85.4","cited_figures":"931","tokens_per_right":"","tokens_lo":"","tokens_hi":"","seconds_per_right":"","declined_unanswerable_pct":"94.7","invented_unanswerable_pct":"3.5","unreadable_strict":"2"},{"key":"GPT-6.2 Astra Governed","model":"GPT-6.2 Astra","arm":"Governed","consistent_pct":"94.5","valid_citation_pct":"83.6","cited_figures":"889","tokens_per_right":"","tokens_lo":"","tokens_hi":"","seconds_per_right":"","declined_unanswerable_pct":"100.0","invented_unanswerable_pct":"0.0","unreadable_strict":"4"},{"key":"GPT-6.2 Astra Gold SQL","model":"GPT-6.2 Astra","arm":"Gold SQL","consistent_pct":"97.0","valid_citation_pct":"85.7","cited_figures":"898","tokens_per_right":"","tokens_lo":"","tokens_hi":"","seconds_per_right":"","declined_unanswerable_pct":"100.0","invented_unanswerable_pct":"0.0","unreadable_strict":"3"}],"categories":[{"category":"Annual lookup","Haiku Raw SQL":"85.6","Haiku Governed":"93.3","Haiku Gold SQL":"96.7","Sonnet Raw SQL":"92.2","Sonnet Governed":"93.3","Sonnet Gold SQL":"96.7","Opus Raw SQL":"92.2","Opus Governed":"94.4","Opus Gold SQL":"95.6","GPT-6 Luna Raw SQL":"63.3","GPT-6 Luna Governed":"93.3","GPT-6 Luna Gold SQL":"91.1","GPT-6.2 Sol Raw SQL":"92.2","GPT-6.2 Sol Governed":"92.2","GPT-6.2 Sol Gold SQL":"96.7","GPT-6.2 Astra Raw SQL":"86.7","GPT-6.2 Astra Governed":"93.3","GPT-6.2 Astra Gold SQL":"96.7"},{"category":"Quarterly lookup","Haiku Raw SQL":"86.7","Haiku Governed":"85.0","Haiku Gold SQL":"90.0","Sonnet Raw SQL":"90.0","Sonnet Governed":"85.0","Sonnet Gold SQL":"90.0","Opus Raw SQL":"98.3","Opus Governed":"83.3","Opus Gold SQL":"90.0","GPT-6 Luna Raw SQL":"53.3","GPT-6 Luna Governed":"85.0","GPT-6 Luna Gold SQL":"86.7","GPT-6.2 Sol Raw SQL":"91.7","GPT-6.2 Sol Governed":"85.0","GPT-6.2 Sol Gold SQL":"90.0","GPT-6.2 Astra Raw SQL":"90.0","GPT-6.2 Astra Governed":"85.0","GPT-6.2 Astra Gold SQL":"90.0"},{"category":"Series","Haiku Raw SQL":"81.7","Haiku Governed":"88.3","Haiku Gold SQL":"86.7","Sonnet Raw SQL":"85.0","Sonnet Governed":"90.0","Sonnet Gold SQL":"90.0","Opus Raw SQL":"91.7","Opus Governed":"86.7","Opus Gold SQL":"85.0","GPT-6 Luna Raw SQL":"55.0","GPT-6 Luna Governed":"90.0","GPT-6 Luna Gold SQL":"85.0","GPT-6.2 Sol Raw SQL":"95.0","GPT-6.2 Sol Governed":"90.0","GPT-6.2 Sol Gold SQL":"90.0","GPT-6.2 Astra Raw SQL":"95.0","GPT-6.2 Astra Governed":"90.0","GPT-6.2 Astra Gold SQL":"90.0"},{"category":"Comparison","Haiku Raw SQL":"45.0","Haiku Governed":"63.3","Haiku Gold SQL":"71.7","Sonnet Raw SQL":"55.0","Sonnet Governed":"73.3","Sonnet Gold SQL":"80.0","Opus Raw SQL":"68.3","Opus Governed":"81.7","Opus Gold SQL":"71.7","GPT-6 Luna Raw SQL":"38.3","GPT-6 Luna Governed":"68.3","GPT-6 Luna Gold SQL":"70.0","GPT-6.2 Sol Raw SQL":"73.3","GPT-6.2 Sol Governed":"81.7","GPT-6.2 Sol Gold SQL":"80.0","GPT-6.2 Astra Raw SQL":"70.0","GPT-6.2 Astra Governed":"80.0","GPT-6.2 Astra Gold SQL":"78.3"},{"category":"Growth and ratios","Haiku Raw SQL":"83.3","Haiku Governed":"80.0","Haiku Gold SQL":"83.3","Sonnet Raw SQL":"84.4","Sonnet Governed":"80.0","Sonnet Gold SQL":"82.2","Opus Raw SQL":"85.6","Opus Governed":"81.1","Opus Gold SQL":"83.3","GPT-6 Luna Raw SQL":"51.1","GPT-6 Luna Governed":"82.2","GPT-6 Luna Gold SQL":"72.2","GPT-6.2 Sol Raw SQL":"86.7","GPT-6.2 Sol Governed":"75.6","GPT-6.2 Sol Gold SQL":"85.6","GPT-6.2 Astra Raw SQL":"86.7","GPT-6.2 Astra Governed":"76.7","GPT-6.2 Astra Gold SQL":"83.3"},{"category":"As reported vs current","Haiku Raw SQL":"80.0","Haiku Governed":"71.7","Haiku Gold SQL":"75.0","Sonnet Raw SQL":"68.3","Sonnet Governed":"71.7","Sonnet Gold SQL":"85.0","Opus Raw SQL":"83.3","Opus Governed":"78.3","Opus Gold SQL":"81.7","GPT-6 Luna Raw SQL":"46.7","GPT-6 Luna Governed":"70.0","GPT-6 Luna Gold SQL":"68.3","GPT-6.2 Sol Raw SQL":"83.3","GPT-6.2 Sol Governed":"80.0","GPT-6.2 Sol Gold SQL":"81.7","GPT-6.2 Astra Raw SQL":"83.3","GPT-6.2 Astra Governed":"80.0","GPT-6.2 Astra Gold SQL":"83.3"},{"category":"Per share over time","Haiku Raw SQL":"20.0","Haiku Governed":"16.7","Haiku Gold SQL":"33.3","Sonnet Raw SQL":"53.3","Sonnet Governed":"20.0","Sonnet Gold SQL":"46.7","Opus Raw SQL":"63.3","Opus Governed":"20.0","Opus Gold SQL":"53.3","GPT-6 Luna Raw SQL":"10.0","GPT-6 Luna Governed":"20.0","GPT-6 Luna Gold SQL":"16.7","GPT-6.2 Sol Raw SQL":"53.3","GPT-6.2 Sol Governed":"20.0","GPT-6.2 Sol Gold SQL":"56.7","GPT-6.2 Astra Raw SQL":"50.0","GPT-6.2 Astra Governed":"20.0","GPT-6.2 Astra Gold SQL":"60.0"},{"category":"Not answerable","Haiku Raw SQL":"93.3","Haiku Governed":"95.0","Haiku Gold SQL":"95.0","Sonnet Raw SQL":"91.7","Sonnet Governed":"95.0","Sonnet Gold SQL":"95.0","Opus Raw SQL":"91.7","Opus Governed":"95.0","Opus Gold SQL":"95.0","GPT-6 Luna Raw SQL":"93.3","GPT-6 Luna Governed":"95.0","GPT-6 Luna Gold SQL":"91.7","GPT-6.2 Sol Raw SQL":"90.0","GPT-6.2 Sol Governed":"95.0","GPT-6.2 Sol Gold SQL":"95.0","GPT-6.2 Astra Raw SQL":"91.7","GPT-6.2 Astra Governed":"95.0","GPT-6.2 Astra Gold SQL":"95.0"},{"category":"Easy control","Haiku Raw SQL":"98.9","Haiku Governed":"100.0","Haiku Gold SQL":"100.0","Sonnet Raw SQL":"97.8","Sonnet Governed":"98.9","Sonnet Gold SQL":"100.0","Opus Raw SQL":"97.8","Opus Governed":"97.8","Opus Gold SQL":"100.0","GPT-6 Luna Raw SQL":"73.3","GPT-6 Luna Governed":"100.0","GPT-6 Luna Gold SQL":"94.4","GPT-6.2 Sol Raw SQL":"100.0","GPT-6.2 Sol Governed":"100.0","GPT-6.2 Sol Gold SQL":"100.0","GPT-6.2 Astra Raw SQL":"98.9","GPT-6.2 Astra Governed":"100.0","GPT-6.2 Astra Gold SQL":"100.0"}],"companies":[{"key":"Haiku Raw SQL in_pipeline","model":"Haiku","arm":"Raw SQL","group":"Apple, Alphabet","n":"360","right_pct":"81.7","right_lo":"77.3","right_hi":"85.3"},{"key":"Haiku Raw SQL held_out","model":"Haiku","arm":"Raw SQL","group":"AZZ, Express","n":"240","right_pct":"77.1","right_lo":"71.4","right_hi":"81.9"},{"key":"Haiku Governed in_pipeline","model":"Haiku","arm":"Governed","group":"Apple, Alphabet","n":"360","right_pct":"78.6","right_lo":"74.1","right_hi":"82.5"},{"key":"Haiku Governed held_out","model":"Haiku","arm":"Governed","group":"AZZ, Express","n":"240","right_pct":"87.5","right_lo":"82.7","right_hi":"91.1"},{"key":"Haiku Gold SQL in_pipeline","model":"Haiku","arm":"Gold SQL","group":"Apple, Alphabet","n":"360","right_pct":"83.1","right_lo":"78.8","right_hi":"86.6"},{"key":"Haiku Gold SQL held_out","model":"Haiku","arm":"Gold SQL","group":"AZZ, Express","n":"240","right_pct":"89.2","right_lo":"84.6","right_hi":"92.5"},{"key":"Sonnet Raw SQL in_pipeline","model":"Sonnet","arm":"Raw SQL","group":"Apple, Alphabet","n":"360","right_pct":"83.9","right_lo":"79.7","right_hi":"87.3"},{"key":"Sonnet Raw SQL held_out","model":"Sonnet","arm":"Raw SQL","group":"AZZ, Express","n":"240","right_pct":"81.2","right_lo":"75.8","right_hi":"85.7"},{"key":"Sonnet Governed in_pipeline","model":"Sonnet","arm":"Governed","group":"Apple, Alphabet","n":"360","right_pct":"79.4","right_lo":"75.0","right_hi":"83.3"},{"key":"Sonnet Governed held_out","model":"Sonnet","arm":"Governed","group":"AZZ, Express","n":"240","right_pct":"89.2","right_lo":"84.6","right_hi":"92.5"},{"key":"Sonnet Gold SQL in_pipeline","model":"Sonnet","arm":"Gold SQL","group":"Apple, Alphabet","n":"360","right_pct":"85.3","right_lo":"81.2","right_hi":"88.6"},{"key":"Sonnet Gold SQL held_out","model":"Sonnet","arm":"Gold SQL","group":"AZZ, Express","n":"240","right_pct":"92.5","right_lo":"88.5","right_hi":"95.2"},{"key":"Opus Raw SQL in_pipeline","model":"Opus","arm":"Raw SQL","group":"Apple, Alphabet","n":"360","right_pct":"86.9","right_lo":"83.1","right_hi":"90.0"},{"key":"Opus Raw SQL held_out","model":"Opus","arm":"Raw SQL","group":"AZZ, Express","n":"240","right_pct":"89.2","right_lo":"84.6","right_hi":"92.5"},{"key":"Opus Governed in_pipeline","model":"Opus","arm":"Governed","group":"Apple, Alphabet","n":"360","right_pct":"80.0","right_lo":"75.6","right_hi":"83.8"},{"key":"Opus Governed held_out","model":"Opus","arm":"Governed","group":"AZZ, Express","n":"240","right_pct":"91.2","right_lo":"87.0","right_hi":"94.2"},{"key":"Opus Gold SQL in_pipeline","model":"Opus","arm":"Gold SQL","group":"Apple, Alphabet","n":"360","right_pct":"85.6","right_lo":"81.5","right_hi":"88.8"},{"key":"Opus Gold SQL held_out","model":"Opus","arm":"Gold SQL","group":"AZZ, Express","n":"240","right_pct":"88.8","right_lo":"84.1","right_hi":"92.2"},{"key":"GPT-6 Luna Raw SQL in_pipeline","model":"GPT-6 Luna","arm":"Raw SQL","group":"Apple, Alphabet","n":"360","right_pct":"70.8","right_lo":"65.9","right_hi":"75.3"},{"key":"GPT-6 Luna Raw SQL held_out","model":"GPT-6 Luna","arm":"Raw SQL","group":"AZZ, Express","n":"240","right_pct":"37.1","right_lo":"31.2","right_hi":"43.4"},{"key":"GPT-6 Luna Governed in_pipeline","model":"GPT-6 Luna","arm":"Governed","group":"Apple, Alphabet","n":"360","right_pct":"78.9","right_lo":"74.4","right_hi":"82.8"},{"key":"GPT-6 Luna Governed held_out","model":"GPT-6 Luna","arm":"Governed","group":"AZZ, Express","n":"240","right_pct":"89.6","right_lo":"85.1","right_hi":"92.8"},{"key":"GPT-6 Luna Gold SQL in_pipeline","model":"GPT-6 Luna","arm":"Gold SQL","group":"Apple, Alphabet","n":"360","right_pct":"77.5","right_lo":"72.9","right_hi":"81.5"},{"key":"GPT-6 Luna Gold SQL held_out","model":"GPT-6 Luna","arm":"Gold SQL","group":"AZZ, Express","n":"240","right_pct":"82.9","right_lo":"77.6","right_hi":"87.2"},{"key":"GPT-6.2 Sol Raw SQL in_pipeline","model":"GPT-6.2 Sol","arm":"Raw SQL","group":"Apple, Alphabet","n":"360","right_pct":"85.8","right_lo":"81.9","right_hi":"89.1"},{"key":"GPT-6.2 Sol Raw SQL held_out","model":"GPT-6.2 Sol","arm":"Raw SQL","group":"AZZ, Express","n":"240","right_pct":"90.8","right_lo":"86.5","right_hi":"93.9"},{"key":"GPT-6.2 Sol Governed in_pipeline","model":"GPT-6.2 Sol","arm":"Governed","group":"Apple, Alphabet","n":"360","right_pct":"79.7","right_lo":"75.3","right_hi":"83.6"},{"key":"GPT-6.2 Sol Governed held_out","model":"GPT-6.2 Sol","arm":"Governed","group":"AZZ, Express","n":"240","right_pct":"91.2","right_lo":"87.0","right_hi":"94.2"},{"key":"GPT-6.2 Sol Gold SQL in_pipeline","model":"GPT-6.2 Sol","arm":"Gold SQL","group":"Apple, Alphabet","n":"360","right_pct":"85.8","right_lo":"81.9","right_hi":"89.1"},{"key":"GPT-6.2 Sol Gold SQL held_out","model":"GPT-6.2 Sol","arm":"Gold SQL","group":"AZZ, Express","n":"240","right_pct":"93.3","right_lo":"89.4","right_hi":"95.9"},{"key":"GPT-6.2 Astra Raw SQL in_pipeline","model":"GPT-6.2 Astra","arm":"Raw SQL","group":"Apple, Alphabet","n":"360","right_pct":"85.0","right_lo":"80.9","right_hi":"88.3"},{"key":"GPT-6.2 Astra Raw SQL held_out","model":"GPT-6.2 Astra","arm":"Raw SQL","group":"AZZ, Express","n":"240","right_pct":"88.3","right_lo":"83.7","right_hi":"91.8"},{"key":"GPT-6.2 Astra Governed in_pipeline","model":"GPT-6.2 Astra","arm":"Governed","group":"Apple, Alphabet","n":"360","right_pct":"80.0","right_lo":"75.6","right_hi":"83.8"},{"key":"GPT-6.2 Astra Governed held_out","model":"GPT-6.2 Astra","arm":"Governed","group":"AZZ, Express","n":"240","right_pct":"91.2","right_lo":"87.0","right_hi":"94.2"},{"key":"GPT-6.2 Astra Gold SQL in_pipeline","model":"GPT-6.2 Astra","arm":"Gold SQL","group":"Apple, Alphabet","n":"360","right_pct":"86.4","right_lo":"82.5","right_hi":"89.5"},{"key":"GPT-6.2 Astra Gold SQL held_out","model":"GPT-6.2 Astra","arm":"Gold SQL","group":"AZZ, Express","n":"240","right_pct":"92.1","right_lo":"88.0","right_hi":"94.9"}],"hypotheses":[{"id":"H1","hypothesis":"On Opus and Sonnet, governed and raw are within 3 points of each other on accuracy","verdict":"inconclusive","why":"Sonnet: almost exactly tied, but the plausible range runs slightly past 3 points. Opus: raw ahead by 5, with a plausible range of 1 to 9 points."},{"id":"H2","hypothesis":"On Haiku, governed beats raw on accuracy by 5 points or more","verdict":"inconclusive","why":"Governed ahead by 2 points; the plausible range runs from 2 behind to 6 ahead."},{"id":"H3","hypothesis":"Governed gives the same answer across repeated asks more often than raw","verdict":"holds","why":"Same answer every time: Haiku 89% vs 80%, Sonnet 92% vs 76%. Too large a gap to be chance."},{"id":"H4","hypothesis":"Governed answers cite a filing that checks out more often than raw","verdict":"does not hold","why":"Raw slightly ahead on every model, but within each other's plausible range."},{"id":"H5","hypothesis":"Without tools, models score far lower on lesser-known companies","verdict":"holds","why":"Memory's gap: Haiku 33, Sonnet 46, Opus 44 points"},{"id":"H6","hypothesis":"Governed uses fewer tokens per right answer than raw on Haiku, but more on Opus","verdict":"does not hold","why":"Governed used fewer tokens on Haiku (903 vs 1,807) and also on Opus (644 vs 768)."},{"id":"H7","hypothesis":"Both data arms decline unanswerable questions more often than memory","verdict":"holds","why":"All three models, both data arms, p < 0.01"}]};
+
+const ARMS = [
+  { id: 'Raw SQL',  name: 'Raw data + SQL',              short: 'Raw',         color: 'var(--raw)' },
+  { id: 'Governed', name: 'Governed data + fixed tools', short: 'Fixed tools', color: 'var(--tools)' },
+  { id: 'Gold SQL', name: 'Governed data + SQL',         short: 'Gov. + SQL',  color: 'var(--gov)' },
+];
+const MODELS = ['Haiku', 'Sonnet', 'Opus', 'GPT-6 Luna', 'GPT-6.2 Sol', 'GPT-6.2 Astra'];
+const armOf = (id) => ARMS.find((a) => a.id === id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const n = (v) => (v === '' || v == null ? null : +v);
+const pct0 = (v) => Math.round(v) + '%';
+const int = (v) => Math.round(v).toLocaleString('en-US');
+
+// Legends
+document.querySelectorAll('[data-legend]').forEach((el) => {
+  el.innerHTML = ARMS.map((a) => `<span><i class="sw" style="background:${a.color}"></i>${a.name}</span>`).join('');
+});
+
+// Stats
+(() => {
+  const f = Object.fromEntries(DATA.followup.map((r) => [r.model, r]));
+  const sum = (k) => DATA.followup.reduce((s, r) => s + +r[k], 0);
+  const stats = [
+    { a: pct0(f.Sonnet.gold_right_pct), b: pct0(f.Sonnet.raw_right_pct), what: 'Answers exactly right', who: 'Claude Sonnet · governed + SQL vs raw' },
+    { a: pct0(f.Haiku.gold_consistent_pct), b: pct0(f.Haiku.raw_consistent_pct), what: 'Same answer all three times', who: 'Claude Haiku · governed + SQL vs raw' },
+    { a: sum('gold_invented'), b: sum('raw_invented'), what: 'Made-up numbers on questions with no answer', who: 'All six models · governed + SQL vs raw' },
+    { a: pct0(f['GPT-6 Luna'].gold_right_pct), b: pct0(f['GPT-6 Luna'].raw_right_pct), what: 'Answers exactly right, smallest model', who: 'GPT-6 Luna · governed + SQL vs raw' },
+  ];
+  document.getElementById('stats').innerHTML = stats.map((s) =>
+    `<div class="stat"><div class="big"><span class="a">${s.a}</span><span class="vs">vs</span><span class="b">${s.b}</span></div><div class="what">${s.what}</div><div class="who">${s.who}</div></div>`).join('');
+})();
+
+// Tooltip
+const tip = document.getElementById('tip');
+document.addEventListener('pointermove', (e) => {
+  const t = e.target.closest && e.target.closest('[data-tip]');
+  if (!t) { tip.classList.remove('on'); return; }
+  tip.textContent = t.getAttribute('data-tip');
+  tip.classList.add('on');
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  let x = e.clientX + 14, y = e.clientY - h - 12;
+  if (x + w > window.innerWidth - 8) x = e.clientX - w - 14;
+  if (y < 8) y = e.clientY + 18;
+  tip.style.left = x + 'px'; tip.style.top = y + 'px';
+});
+document.addEventListener('pointerleave', () => tip.classList.remove('on'));
+
+// Dot chart: groups of three arms, dot + optional range
+function dotChart(el, { rows, groups, domain, ticks, fmt, label }) {
+  const W = el.clientWidth || 640;
+  const narrow = W < 560;
+  const left = narrow ? 96 : 132, right = narrow ? 40 : 52, top = 4, bottom = 28;
+  const rowH = narrow ? 15 : 16, gap = narrow ? 12 : 14, gH = rowH * ARMS.length;
+  const H = top + groups.length * gH + (groups.length - 1) * gap + bottom;
+  const [d0, d1] = domain;
+  const x = (v) => left + ((v - d0) / (d1 - d0)) * (W - left - right);
+  const tk = narrow ? ticks.filter((_, i) => i % 2 === 0) : ticks;
+  let s = `<svg viewBox="0 0 ${W} ${H}" height="${H}" aria-hidden="true">`;
+  groups.forEach((g, gi) => {
+    const y0 = top + gi * (gH + gap);
+    if (gi % 2 === 1) s += `<rect class="band" x="0" y="${y0 - gap / 2}" width="${W}" height="${gH + gap}" rx="4"/>`;
+  });
+  tk.forEach((t) => { s += `<line class="grid" x1="${x(t)}" x2="${x(t)}" y1="${top - 2}" y2="${H - bottom + 4}"/>`; s += `<text x="${x(t)}" y="${H - 8}" text-anchor="middle">${fmt(t)}</text>`; });
+  groups.forEach((g, gi) => {
+    const y0 = top + gi * (gH + gap);
+    s += `<text class="glabel" x="0" y="${y0 + gH / 2 + 4}">${esc(g)}</text>`;
+    ARMS.forEach((a, ai) => {
+      const r = rows.find((q) => q.group === g && q.arm === a.id);
+      if (!r || r.v == null) return;
+      const y = y0 + ai * rowH + rowH / 2;
+      if (r.lo != null && r.hi != null) s += `<line x1="${x(r.lo)}" x2="${x(r.hi)}" y1="${y}" y2="${y}" stroke="${a.color}" stroke-width="2.5" stroke-linecap="round" opacity=".38"/>`;
+      s += `<circle cx="${x(r.v)}" cy="${y}" r="5.5" fill="${a.color}"/>`;
+      const lx = x(r.hi != null ? Math.max(r.hi, r.v) : r.v) + 9;
+      s += `<text class="vlabel" x="${lx}" y="${y + 4}">${label(r)}</text>`;
+      s += `<rect class="hit" x="${left}" y="${y - rowH / 2}" width="${W - left}" height="${rowH}" data-tip="${esc(r.tip)}"/>`;
+    });
+  });
+  el.innerHTML = s + '</svg>';
+}
+
+const charts = [];
+function chart(id, build) { const el = document.getElementById(id); charts.push(() => build(el)); }
+
+chart('chart-acc', (el) => dotChart(el, {
+  groups: MODELS, domain: [50, 100], ticks: [50, 60, 70, 80, 90, 100], fmt: (t) => t + '%', label: (r) => pct0(r.v),
+  rows: DATA.accuracy.map((r) => ({ group: r.model, arm: r.arm, v: +r.right_pct, lo: +r.right_lo, hi: +r.right_hi,
+    tip: `${r.model} · ${armOf(r.arm).name}: ${(+r.right_pct).toFixed(1)}% right (95% range ${r.right_lo}–${r.right_hi}%), ${r.n} answers` })),
+}));
+
+chart('chart-rep', (el) => dotChart(el, {
+  groups: MODELS, domain: [60, 100], ticks: [60, 70, 80, 90, 100], fmt: (t) => t + '%', label: (r) => pct0(r.v),
+  rows: DATA.other.map((r) => ({ group: r.model, arm: r.arm, v: +r.consistent_pct,
+    tip: `${r.model} · ${armOf(r.arm).name}: same answer all three times on ${(+r.consistent_pct).toFixed(1)}% of questions` })),
+}));
+
+chart('chart-split', (el) => {
+  const c = DATA.categories.find((r) => /per share/i.test(r.category));
+  const rows = [];
+  MODELS.forEach((m) => ARMS.forEach((a) => {
+    const v = +c[`${m} ${a.id}`];
+    rows.push({ group: m, arm: a.id, v, tip: `${m} · ${a.name}: ${v.toFixed(1)}% of per-share questions right` });
+  }));
+  dotChart(el, { rows, groups: MODELS, domain: [0, 100], ticks: [0, 20, 40, 60, 80, 100], fmt: (t) => t + '%', label: (r) => pct0(r.v) });
+});
+
+chart('chart-cost', (el) => dotChart(el, {
+  groups: ['Haiku', 'Sonnet', 'Opus'], domain: [0, 2200], ticks: [0, 400, 800, 1200, 1600, 2000], fmt: (t) => t.toLocaleString('en-US'), label: (r) => int(r.v),
+  rows: DATA.other.filter((r) => n(r.tokens_per_right) != null).map((r) => ({ group: r.model, arm: r.arm, v: +r.tokens_per_right, lo: +r.tokens_lo, hi: +r.tokens_hi,
+    tip: `${r.model} · ${armOf(r.arm).name}: ${int(+r.tokens_per_right)} tokens and ${r.seconds_per_right}s per right answer` })),
+}));
+
+// Made-up numbers
+(() => {
+  const keys = { 'Raw SQL': 'raw_invented', 'Governed': 'governed_invented', 'Gold SQL': 'gold_invented' };
+  const cell = (k) => (k > 0 ? `<span class="dots" title="${k} made up">${'<i class="dot"></i>'.repeat(k)}</span>` : '<span class="none">none</span>');
+  let h = '<thead><tr><th></th>' + ARMS.map((a) => `<th><i class="sw" style="background:${a.color};margin-right:6px"></i>${a.short}</th>`).join('') + '</tr></thead><tbody>';
+  DATA.followup.forEach((r) => { h += `<tr><td>${esc(r.model)}</td>` + ARMS.map((a) => `<td>${cell(+r[keys[a.id]])}</td>`).join('') + '</tr>'; });
+  const tot = (k) => DATA.followup.reduce((s, r) => s + +r[k], 0);
+  h += '</tbody><tfoot><tr><td>Total</td>' + ARMS.map((a) => `<td class="num">${tot(keys[a.id])}</td>`).join('') + '</tr></tfoot>';
+  document.getElementById('madeup').innerHTML = h;
+})();
+
+// Companies table
+(() => {
+  const groups = ['Apple, Alphabet', 'AZZ, Express'];
+  let h = '<thead><tr class="grp"><th></th>' + groups.map((g, i) => `<th colspan="3" class="${i ? 'sep' : ''}">${g}</th>`).join('') + '</tr><tr><th>Model</th>';
+  groups.forEach((g, i) => ARMS.forEach((a, ai) => { h += `<th class="${i && !ai ? 'sep' : ''}">${a.short}</th>`; }));
+  h += '</tr></thead><tbody>';
+  MODELS.forEach((m) => {
+    h += `<tr><td>${esc(m)}</td>`;
+    groups.forEach((g, i) => {
+      const vals = ARMS.map((a) => +DATA.companies.find((r) => r.model === m && r.arm === a.id && r.group === g).right_pct);
+      const best = Math.max(...vals);
+      vals.forEach((v, ai) => { h += `<td class="${v === best ? 'best' : ''} ${i && !ai ? 'sep' : ''}">${v.toFixed(1)}%</td>`; });
+    });
+    h += '</tr>';
+  });
+  document.getElementById('tbl-comp').innerHTML = h + '</tbody>';
+})();
+
+// All numbers
+(() => {
+  const pts = (r, p) => { const f = (v) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(1); return `${f(+r[p + '_pts'])} <span class="note">[${f(+r[p + '_lo'])}, ${f(+r[p + '_hi'])}]</span>`; };
+  let h = '<thead><tr><th>Model</th><th>Raw</th><th>Fixed tools</th><th>Gov. + SQL</th><th>Gov. + SQL − raw</th><th>Gov. + SQL − tools</th><th>Same answer 3 of 3</th><th>Made up</th></tr></thead><tbody>';
+  DATA.followup.forEach((r) => {
+    const vals = [+r.raw_right_pct, +r.governed_right_pct, +r.gold_right_pct], best = Math.max(...vals);
+    h += `<tr><td>${esc(r.model)}</td>` + vals.map((v) => `<td class="${v === best ? 'best' : ''}">${v.toFixed(1)}%</td>`).join('') +
+      `<td>${pts(r, 'gold_vs_raw')}</td><td>${pts(r, 'gold_vs_gov')}</td>` +
+      `<td>${pct0(+r.raw_consistent_pct)} / ${pct0(+r.governed_consistent_pct)} / ${pct0(+r.gold_consistent_pct)}</td>` +
+      `<td>${r.raw_invented} / ${r.governed_invented} / ${r.gold_invented}</td></tr>`;
+  });
+  document.getElementById('tbl-all').innerHTML = h + '</tbody>';
+})();
+
+// By category
+(() => {
+  let h = '<thead><tr class="grp"><th></th>' + MODELS.map((m, i) => `<th colspan="3" class="${i ? 'sep' : ''}">${m}</th>`).join('') + '</tr><tr><th>Question type</th>';
+  MODELS.forEach((m, i) => ARMS.forEach((a, ai) => { h += `<th class="${i && !ai ? 'sep' : ''}">${a.short}</th>`; }));
+  h += '</tr></thead><tbody>';
+  DATA.categories.forEach((r) => {
+    h += `<tr><td>${esc(r.category)}</td>`;
+    MODELS.forEach((m, i) => {
+      const raw = +r[`${m} Raw SQL`];
+      ARMS.forEach((a, ai) => {
+        const v = +r[`${m} ${a.id}`];
+        const cls = ai === 0 ? '' : v - raw >= 10 ? 'up' : raw - v >= 10 ? 'down' : '';
+        h += `<td class="${cls} ${i && !ai ? 'sep' : ''}">${Math.round(v)}</td>`;
+      });
+    });
+    h += '</tr>';
+  });
+  document.getElementById('tbl-cat').innerHTML = h + '</tbody>';
+})();
+
+// Hypotheses
+(() => {
+  const lab = { holds: ['Held', 'holds'], inconclusive: ['Inconclusive', 'inc'], 'does not hold': ['Did not hold', 'not'] };
+  let h = '<thead><tr><th>#</th><th class="wrap">Prediction</th><th style="text-align:left">Result</th><th class="wrap">Why</th></tr></thead><tbody>';
+  DATA.hypotheses.filter((r) => r.id !== 'H5' && r.id !== 'H7').forEach((r) => {
+    const [t, c] = lab[r.verdict] || [r.verdict, ''];
+    h += `<tr><td>${esc(r.id)}</td><td class="wrap">${esc(r.hypothesis)}</td><td style="text-align:left"><span class="verdict ${c}">${t}</span></td><td class="wrap">${esc(r.why)}</td></tr>`;
+  });
+  document.getElementById('tbl-hyp').innerHTML = h + '</tbody>';
+})();
+
+// Draw charts, redraw on resize
+const drawAll = () => charts.forEach((f) => f());
+drawAll();
+let rt; new ResizeObserver(() => { clearTimeout(rt); rt = setTimeout(drawAll, 80); }).observe(document.querySelector('main'));
+</script>
+</body>
+</html>

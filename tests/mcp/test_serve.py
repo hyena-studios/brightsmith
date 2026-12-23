@@ -175,15 +175,36 @@ class TestGenuineErrorLogging:
     """The fallback warning must only fire on genuine errors (bad class/module),
     never merely because a shape wasn't used."""
 
-    def test_broken_top_level_config_logs_warning_and_falls_back(self, tmp_path, restore_config, caplog):
+    def test_broken_top_level_config_fails_closed(self, tmp_path, restore_config, caplog):
+        """A declared domain server that cannot load must not be replaced by the base server,
+        whose generic query tools the project may have removed on purpose."""
+        from brightsmith.serve import DomainServerLoadError
+
         _write_manifest(tmp_path, mcp={"module": "no_such_module_xyz", "class": "Nope"})
         cfg.configure(project_root=tmp_path)
 
-        with caplog.at_level(logging.WARNING):
-            server = _load_server()
+        with caplog.at_level(logging.WARNING), pytest.raises(DomainServerLoadError, match="Nope"):
+            _load_server()
 
-        assert type(server) is BaseMCPServer
         assert any("Could not load domain MCP server" in r.message for r in caplog.records)
+
+    def test_broken_pipeline_zones_entry_fails_closed(self, tmp_path, restore_config):
+        from brightsmith.serve import DomainServerLoadError
+
+        _write_manifest(tmp_path, pipeline={"zones": {"mcp": [{"name": "x", "module": "no_such_module_xyz", "class": "Nope"}]}})
+        cfg.configure(project_root=tmp_path)
+
+        with pytest.raises(DomainServerLoadError):
+            _load_server()
+
+    def test_main_exits_with_the_reason_instead_of_serving(self, tmp_path, restore_config):
+        from brightsmith import serve
+
+        _write_manifest(tmp_path, mcp={"module": "no_such_module_xyz", "class": "Nope"})
+        cfg.configure(project_root=tmp_path)
+
+        with pytest.raises(SystemExit, match="Could not load domain MCP server"):
+            serve.main()
 
     def test_no_mcp_config_at_all_does_not_warn(self, tmp_path, restore_config, caplog):
         _write_manifest(tmp_path, pipeline={"bronze": {"module": "x", "function": "main"}})
@@ -193,3 +214,58 @@ class TestGenuineErrorLogging:
             _load_server()
 
         assert not any("Could not load domain MCP server" in r.message for r in caplog.records)
+
+
+_STDIO_DOMAIN_SERVER = '''
+from brightsmith.mcp.base_mcp_server import BaseMCPServer, ToolDef
+
+
+class EchoServer(BaseMCPServer):
+    def get_tools(self):
+        return [ToolDef(name="echo", description="Echo the text argument.",
+                        input_schema={"type": "object", "properties": {"text": {"type": "string"}}},
+                        handler=lambda args: {"echo": args.get("text")})]
+'''
+
+
+class TestServeOverStdio:
+    """`python -m brightsmith.serve` answers a real MCP client over stdio.
+
+    Every other serve test calls Python functions directly. This one starts
+    the entry point as a subprocess, the way Claude Code or Claude Desktop
+    does, so an SDK incompatibility that crashes the server at startup fails
+    here (it did under mcp 2.x before create_mcp_server was ported).
+    """
+
+    def test_domain_server_lists_and_calls_tools_over_stdio(self, tmp_path):
+        import json
+        import sys
+
+        import anyio
+        from mcp import Client, StdioServerParameters
+
+        server_file = tmp_path / "src" / "mcp_server" / "echo_server.py"
+        server_file.parent.mkdir(parents=True)
+        server_file.write_text(_STDIO_DOMAIN_SERVER)
+        _write_manifest(tmp_path, mcp={"module": "src/mcp_server/echo_server.py", "class": "EchoServer"})
+
+        params = StdioServerParameters(
+            command=sys.executable,
+            args=["-m", "brightsmith.serve"],
+            cwd=str(tmp_path),
+            env={"BRIGHTSMITH_PROJECT_ROOT": str(tmp_path)},
+        )
+
+        async def run():
+            with anyio.fail_after(60):
+                async with Client(params) as client:
+                    names = [t.name for t in (await client.list_tools()).tools]
+                    result = await client.call_tool("echo", {"text": "hello"})
+                    return names, result
+
+        names, result = anyio.run(run)
+
+        assert "echo" in names
+        assert "query_table" in names
+        assert not result.is_error
+        assert json.loads(result.content[0].text) == {"echo": "hello"}

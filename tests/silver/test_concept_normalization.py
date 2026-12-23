@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from brightsmith.silver.concept_normalization.normalize import ConceptNormalizer, NormalizationResult
 
 
@@ -45,20 +47,23 @@ def test_normalizer_discovery_mode_no_dir():
     assert result.source_key == "AnyConcept"
 
 
-def test_normalizer_discovery_mode_missing_dir(tmp_path):
-    """When mappings_dir doesn't exist, all concepts are unmapped."""
-    normalizer = ConceptNormalizer(tmp_path / "nonexistent")
-    result = normalizer.classify("AnyConcept")
-    assert result.tier == 0
-    assert result.confidence == 0.0
+def test_normalizer_missing_dir_raises(tmp_path):
+    """A named mappings folder that doesn't exist is a wrong path, not discovery mode."""
+    with pytest.raises(FileNotFoundError, match="does not exist"):
+        ConceptNormalizer(tmp_path / "nonexistent")
 
 
-def test_normalizer_discovery_mode_empty_dir(tmp_path):
-    """When mappings_dir exists but has no JSON files, all concepts are unmapped."""
-    normalizer = ConceptNormalizer(tmp_path)
-    result = normalizer.classify("AnyConcept")
-    assert result.tier == 0
-    assert result.confidence == 0.0
+def test_normalizer_empty_dir_raises(tmp_path):
+    """A named mappings folder with no JSON files must not silently map nothing."""
+    with pytest.raises(FileNotFoundError, match=r"no \*\.json files"):
+        ConceptNormalizer(tmp_path)
+
+
+def test_normalizer_non_json_maps_raise_and_name_the_files(tmp_path):
+    """Maps written in another format (e.g. YAML) are named in the error."""
+    (tmp_path / "concepts.yaml").write_text("Revenues: revenue\n")
+    with pytest.raises(FileNotFoundError, match=r"found: concepts\.yaml"):
+        ConceptNormalizer(tmp_path)
 
 
 def test_normalizer_tracks_unmapped_concepts():

@@ -57,9 +57,14 @@ def test_shadow_run_does_not_become_latest_or_move_the_score(gov_env):  # noqa: 
     assert spec["dq_p0_passed"] is True
 
 
-def test_run_rules_labels_shadow_runs(monkeypatch):
+def test_run_rules_labels_shadow_runs(monkeypatch, tmp_path):
     """The mode comes from run_rules itself, not from callers remembering to set it."""
+    import brightsmith.config as cfg
     from brightsmith.infra import dq_runner
+
+    # A shadow run takes the shadow-run slot under PROJECT_ROOT/data; keep it
+    # out of the repo's own data/ folder.
+    monkeypatch.setattr(cfg, "PROJECT_ROOT", tmp_path)
 
     captured: dict = {}
     monkeypatch.setattr(dq_runner, "load_rules", lambda spec=None: [])

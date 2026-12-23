@@ -1,0 +1,21 @@
+# Source config for the example ingestor (src/bronze/example_ingestor.py).
+
+name: example_source
+namespace: bronze
+table: example_facts
+
+# Two inline entities. The example ingestor's fetch() reads inline data, so
+# no network call is made.
+entities:
+  1: "Entity One"
+  2: "Entity Two"
+
+fetch:
+  api:
+    url_template: "inline://example-source/{entity_id}"
+
+# The fields that identify a row. Re-ingesting the same rows adds nothing.
+dedup_grain:
+  - entity_id
+
+cache_dir: data/raw/json_cache

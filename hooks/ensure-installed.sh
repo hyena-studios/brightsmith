@@ -2,10 +2,10 @@
 # SessionStart hook: makes sure the `brightsmith` package is importable by the
 # active Python before agents start relying on it.
 #
-# Replaces the previous inline command (audit finding M8, docs/technical-
-# audit-2026-07-02.md): `pip show brightsmith > /dev/null 2>&1 || pip install
-# -e ${CLAUDE_PLUGIN_ROOT}` was silent, environment-blind (no uv/venv
-# awareness), and swallowed every install failure. This script:
+# Replaces the previous inline command (CHANGELOG 0.5.0): `pip show
+# brightsmith > /dev/null 2>&1 || pip install -e ${CLAUDE_PLUGIN_ROOT}` was
+# silent, environment-blind (no uv/venv awareness), and swallowed every
+# install failure. This script:
 #   1. checks importability directly (not `pip show`, which can be stale/wrong
 #      for an editable install or a different Python than the active one)
 #   2. prefers `uv pip install -e` when uv is on PATH AND a venv is active,
@@ -23,6 +23,33 @@ if [ -z "$PLUGIN_ROOT" ]; then
   # No plugin root to install from — nothing this hook can do. Stay silent;
   # this should only happen outside the plugin's own runtime.
   exit 0
+fi
+
+# A uv-managed project (the normal case: `setup init` writes a pyproject.toml
+# that depends on brightsmith) runs everything through its own .venv, so that
+# is the environment to check, not whatever python3 is first on PATH. Checking
+# the system Python here used to report brightsmith missing when `uv run` had
+# it, and then try to pip-install the plugin into the system Python. The
+# project's environment belongs to its lock file: this hook never installs
+# into it, it only names the command to run.
+PROJECT_DIR="${CLAUDE_PROJECT_DIR:-}"
+if [ -n "$PROJECT_DIR" ] && [ -f "$PROJECT_DIR/pyproject.toml" ]; then
+  VENV_PY="$PROJECT_DIR/.venv/bin/python"
+  DECLARED=0
+  grep -q "brightsmith" "$PROJECT_DIR/pyproject.toml" 2>/dev/null && DECLARED=1
+  if [ -x "$VENV_PY" ]; then
+    "$VENV_PY" -c "import brightsmith" >/dev/null 2>&1 && exit 0
+    if [ "$DECLARED" = "1" ]; then
+      echo "brightsmith is in pyproject.toml but not installed in ${PROJECT_DIR}/.venv. Run: uv sync"
+    else
+      echo "brightsmith is not a dependency of this project. Run: uv add 'brightsmith @ git+https://github.com/hyena-studios/brightsmith.git'"
+    fi
+    exit 0
+  fi
+  if [ "$DECLARED" = "1" ]; then
+    echo "brightsmith is in pyproject.toml but this project has no .venv yet. Run: uv sync"
+    exit 0
+  fi
 fi
 
 PYTHON_BIN="python3"
