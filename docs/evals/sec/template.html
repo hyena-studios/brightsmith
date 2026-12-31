@@ -179,8 +179,8 @@
 <header class="hero wrap">
   <div class="kicker">An eval on SEC data · December 2026</div>
   <h1>Does AI need a data platform? Give it <em>clean data</em> and let it write its own SQL.</h1>
-  <p class="lede">A popular take says to skip the data platform: hand a frontier model raw files and a SQL tool and let it rip. I tested it with 200 financial questions, six models from Anthropic and OpenAI, and three ways to give them the data. Raw data did well. Governed data with SQL did better: the most accurate setup or within a point of it on five of six models, steadier answers, and almost no made-up numbers.</p>
-  <div class="byline"><span><strong>Jeff Cernauske</strong></span><span>Data built with <a href="https://github.com/hyena-studios/brightsmith">Brightsmith</a></span><span class="num">10,800 graded answers</span></div>
+  <p class="lede">A popular take says to skip the data platform: hand a frontier model raw files and a SQL tool and let it rip. I expected my governed tools to beat that easily. I tested it with 200 financial questions, six models from Anthropic and OpenAI, and three ways to give them the data. Raw data did well. Governed data with SQL did better: the most accurate setup or within a point of it on five of six models, steadier answers, and almost no made-up numbers. The fixed tools I expected to win turned out to be an equalizer: every model scored about the same through them. And when I fixed the tools from their own mistakes, accuracy didn't move.</p>
+  <div class="byline"><span><strong>Jeff Cernauske</strong></span><span>Data built with <a href="https://github.com/hyena-studios/brightsmith">Brightsmith</a></span><span class="num">14,400 graded answers</span><span><a href="https://github.com/hyena-studios/brightsmith-example-sec/blob/main/docs/white-paper.md">White paper</a></span></div>
 </header>
 
 <div class="wrap">
@@ -210,6 +210,7 @@
   <div class="prose">
     <p>On five of the six models it scored best or within a point of best, <span class="num">86–89%</span> right. Against raw data it won clearly on Haiku, Sonnet and Luna, and tied on Opus, Sol and Astra. Against the fixed tools it was <span class="num">2–5</span> points ahead on every model but Luna.</p>
     <p>The fixed tools put everyone in the same narrow band, <span class="num">82–85%</span>, because a model can only answer what the tools were built to calculate. That's a ceiling for big models and a floor for small ones. Luna, the smallest GPT, got <span class="num">57%</span> on raw data: it ran a few queries, gave up and said "not available" when the answer was there. The fixed tools lifted it to <span class="num">83%</span>, governed data + SQL to <span class="num">80%</span>.</p>
+    <p>That makes the fixed tools an equalizer. From the best model to the worst, scores spread <span class="num">31</span> points on raw data, <span class="num">9</span> with governed data + SQL, and <span class="num">2</span> through the fixed tools. If you run many models, or the cheapest one you can get away with, that predictability is worth a lot. It isn't a simple rule that tools help cheap models, though: Haiku is cheap too, and it did best with SQL.</p>
   </div>
   <div class="figure">
     <div class="legend" data-legend></div>
@@ -249,7 +250,7 @@
   <div class="eyebrow">04 · WHERE THE FIXED TOOLS BROKE</div>
   <h2>Per-share figures across stock splits</h2>
   <div class="prose">
-    <p>When a company splits its stock, old per-share figures have to be adjusted. The fixed tools got <span class="num">17–20%</span> of these right on every model. With SQL over the same governed data, five models got <span class="num">33–60%</span>. The data was there; the tools couldn't do the arithmetic. Raw data did as well or better here on the bigger Claude models. I left the tools unfixed, because fixing them now would be tuning to the test.</p>
+    <p>When a company splits its stock, old per-share figures have to be adjusted. The fixed tools got <span class="num">17–20%</span> of these right on every model. With SQL over the same governed data, five models got <span class="num">33–60%</span>. The data was there; the tools couldn't do the arithmetic. Raw data did as well or better here on the bigger Claude models. I left the tools unfixed for this comparison. Fixing them came afterwards, in section 07.</p>
   </div>
   <div class="figure">
     <div class="legend" data-legend></div>
@@ -285,17 +286,41 @@
   <p class="callout prose">One caution: the AI session that added AZZ and Express to the pipeline had seen the test questions. A review found nothing tailored to them, but treat those results with some care.</p>
 </section>
 
+<section class="block wrap" id="fixes">
+  <div class="eyebrow">07 · FIXING THE TOOLS</div>
+  <h2>I fixed the tools using their own mistakes. Accuracy didn't move.</h2>
+  <div class="prose">
+    <p>The fixed tools' misses were easy to list: per-share figures across splits, "first reported or restated" labels, restated and refused figures, and questions no tool covered. So I wrote three specs from those misses and had the agents build them: split-aware per-share figures, clearer restatement and refusal behaviour, and a SQL tool beside the fixed tools, so a model the tools couldn't serve could fall back to SQL over the same governed tables. Then I ran all six models through the fixed tools again, three runs each.</p>
+    <p>This was the friendliest test the fixes could get: they were built from these exact questions. Accuracy moved less than <span class="num">2</span> points on every model, and the governed data + SQL setup still beat the tools on every model but Luna.</p>
+  </div>
+  <div class="figure">
+    <div class="legend" id="legend-fix"></div>
+    <div class="chart" id="chart-fix" role="img" aria-label="Share of answers right through the fixed tools before and after the fixes, with governed data + SQL for reference, for each model"></div>
+    <div class="cap">Share of answers exactly right, without the two questions whose answer key was corrected between the runs (594 answers per model and setup).</div>
+  </div>
+  <div class="prose">
+    <p><b>Given the choice, models used the fixed tools.</b> The SQL escape hatch was offered in every session. Haiku, Opus and Luna used it in <span class="num">3</span> of 60 sessions each. Only Sonnet and Sol reached for it in a third or more of theirs. With fixed tools in front of them, models answer with the fixed tools, even when SQL over the same data would do better.</p>
+  </div>
+  <div class="figure">
+    <div class="tw"><table class="data" id="tbl-sql"></table></div>
+    <div class="cap">Sessions, out of 60 per model, in which the model called the SQL tool at least once, and its calls in all.</div>
+  </div>
+  <p class="callout prose">The GPT re-run hit usage limits and finished over five days, while two smaller fixes built from the same misses landed. Sessions on the same code as the Claude re-run moved <span class="num">0.6</span> points; the later ones about <span class="num">2</span>, too few sessions to call real.</p>
+</section>
+
 <section class="block wrap" id="conclusion">
   <div class="eyebrow">SO</div>
   <h2>Do you need the data platform?</h2>
   <div class="prose">
     <p>If you only need a number, your data is tidy and you can pay for a frontier model, raw data and SQL get you close. SEC data is tidier than most; messy internal data could tell a different story, and this test didn't check that.</p>
     <p>If the number has to be right, the same every time and never made up, yes. And the part that matters is the data: cleaned, checked, modeled and described. Give a capable model that data and SQL, and it beats raw data and fixed tools, on both vendors.</p>
-    <p>Fixed tools still earn a place for small, cheap models. They took Luna from 57% to 83%. For big models they're a ceiling.</p>
+    <p>Fixed tools still earn a place, for small models and at scale. They took Luna from 57% to 83%, they made six models from two vendors answer alike, and no model ever made up a number through them. For big models they're a ceiling.</p>
   </div>
   <div class="wrong prose">
     <h3>What I got wrong</h3>
-    <p>I expected the fixed tools to be the most accurate setup. They weren't. So <a href="https://github.com/hyena-studios/brightsmith">Brightsmith</a> will serve its data products over SQL, with the descriptions, quality checks and lineage alongside, and keep the fixed tools as an option for small models.</p>
+    <p>I expected the fixed tools to be the most accurate setup. They weren't. I also half-suspected that the governance my pipeline generates, the glossary, contracts, quality rules and descriptions, was ceremony a model would never use. The governed data turned out to be the most valuable thing in the stack. I can't credit the descriptions on their own: the test gave them to the model together with the cleaned tables.</p>
+    <p>What surprised me most is the equalizer. That's a real benefit for running AI at scale, as long as you watch where the tools fail and build the next tool from that evidence, not from a guess. My first round of fixes didn't move the needle, and without the eval I'd have shipped it believing it helped.</p>
+    <p>So <a href="https://github.com/hyena-studios/brightsmith">Brightsmith</a> will serve its data products over SQL, with the descriptions, quality checks and lineage alongside, keep the fixed tools for small models and scale, and record when a model reaches for SQL because no tool fits. That signal decides what gets built next.</p>
     <p>There isn't going to be a one-size-fits-all answer to this any time soon. Building the evals to pick the right setup for each use case will be the second most valuable skill in 2027. The most valuable will be the domain knowledge to tell whether an answer is right.</p>
   </div>
 </section>
@@ -327,11 +352,12 @@
     <summary>The fine print</summary>
     <div class="inner">
       <ul>
-        <li>200 questions, 4 companies, 1 domain (SEC filings), 6 models, 2 vendors. 600 answers per model per setup, 10,800 in all.</li>
-        <li>Answers were checked automatically against each filing, to the precision it prints. Where a question needed judgement, such as "did it say the figure was restated?", Opus graded without knowing the setup and Sonnet re-graded a sample. Agreement was 0.81 to 1.0 (Cohen's kappa). A person reads every disagreement.</li>
+        <li>200 questions, 4 companies, 1 domain (SEC filings), 6 models, 2 vendors. 600 answers per model per setup, 10,800 in all, plus 3,600 in the re-run of the fixed tools.</li>
+        <li>Answers were checked automatically against each filing, to the precision it prints. Where a question needed judgement, such as "did it say the figure was restated?", Opus graded without knowing the setup and Sonnet re-graded a sample. Agreement was 0.70 to 1.0 (Cohen's kappa). I read every disagreement in the main run, blind to setup and model.</li>
         <li>Governed data + SQL used the exact tables the fixed tools read, from the same build, with every description and the four governance tools (semantic model, contract, data quality, lineage).</li>
         <li>At most 7 of any setup's 600 answers were in a form the grader couldn't read. They count as wrong. Reading them generously changes no conclusion.</li>
-        <li>Added after the first results: Opus's second and third runs, the three GPT models, and the governed data + SQL setup. The original plan had one Opus run and no GPT. Every change is logged with its reason.</li>
+        <li>Added after the first results: Opus's second and third runs, the three GPT models, the governed data + SQL setup, and the re-run of the fixed tools after the fixes. The original plan had one Opus run and no GPT. Every change is logged with its reason.</li>
+        <li>Two answer-key corrections came after the main results: two questions now also accept a second correct label. The before-and-after comparison in section 07 leaves both questions out; every other chart uses the answer key as first published.</li>
         <li>GPT models ran in OpenAI's Codex at its default effort: low for Sol and Astra, medium for Luna. Claude models ran in Claude Code.</li>
         <li>One rule change came after seeing results: for repeatability, "fiscal 2024" and the date fiscal 2024 ended count as the same answer. It raised every setup.</li>
       </ul>
@@ -341,7 +367,7 @@
 </main>
 
 <footer class="wrap">
-  <p>Aggregated results are in <code>data/</code> as CSV. Governed data built with <a href="https://github.com/hyena-studios/brightsmith">Brightsmith</a>, an open-source framework where AI agents build data products and a person approves the key decisions.</p>
+  <p>The <a href="https://github.com/hyena-studios/brightsmith-example-sec/blob/main/docs/white-paper.md">white paper</a> tells the whole story; the <a href="https://github.com/hyena-studios/brightsmith-example-sec/blob/main/docs/eval/results.md">full results</a>, the questions, every answer and every grade are in the <a href="https://github.com/hyena-studios/brightsmith-example-sec">SEC example repository</a>. Aggregated results are in <code>data/</code> as CSV. Governed data built with <a href="https://github.com/hyena-studios/brightsmith">Brightsmith</a>, an open-source framework where AI agents build data products and a person approves the key decisions.</p>
 </footer>
 
 <script>
@@ -372,10 +398,11 @@ document.querySelectorAll('[data-legend]').forEach((el) => {
     { a: pct0(f.Sonnet.gold_right_pct), b: pct0(f.Sonnet.raw_right_pct), what: 'Answers exactly right', who: 'Claude Sonnet · governed + SQL vs raw' },
     { a: pct0(f.Haiku.gold_consistent_pct), b: pct0(f.Haiku.raw_consistent_pct), what: 'Same answer all three times', who: 'Claude Haiku · governed + SQL vs raw' },
     { a: sum('gold_invented'), b: sum('raw_invented'), what: 'Made-up numbers on questions with no answer', who: 'All six models · governed + SQL vs raw' },
-    { a: pct0(f['GPT-6 Luna'].gold_right_pct), b: pct0(f['GPT-6 Luna'].raw_right_pct), what: 'Answers exactly right, smallest model', who: 'GPT-6 Luna · governed + SQL vs raw' },
+    (() => { const spread = (k) => { const v = DATA.followup.map((r) => Math.round(+r[k] * 10)); return Math.round((Math.max(...v) - Math.min(...v)) / 10); };
+      return { a: spread('governed_right_pct'), b: spread('raw_right_pct'), ac: 'var(--tools)', what: 'Points between the best and worst model', who: 'All six models · fixed tools vs raw' }; })(),
   ];
   document.getElementById('stats').innerHTML = stats.map((s) =>
-    `<div class="stat"><div class="big"><span class="a">${s.a}</span><span class="vs">vs</span><span class="b">${s.b}</span></div><div class="what">${s.what}</div><div class="who">${s.who}</div></div>`).join('');
+    `<div class="stat"><div class="big"><span class="a"${s.ac ? ` style="color:${s.ac}"` : ''}>${s.a}</span><span class="vs">vs</span><span class="b">${s.b}</span></div><div class="what">${s.what}</div><div class="who">${s.who}</div></div>`).join('');
 })();
 
 // Tooltip
@@ -394,11 +421,11 @@ document.addEventListener('pointermove', (e) => {
 document.addEventListener('pointerleave', () => tip.classList.remove('on'));
 
 // Dot chart: groups of three arms, dot + optional range
-function dotChart(el, { rows, groups, domain, ticks, fmt, label }) {
+function dotChart(el, { rows, groups, domain, ticks, fmt, label, arms = ARMS }) {
   const W = el.clientWidth || 640;
   const narrow = W < 560;
   const left = narrow ? 96 : 132, right = narrow ? 40 : 52, top = 4, bottom = 28;
-  const rowH = narrow ? 15 : 16, gap = narrow ? 12 : 14, gH = rowH * ARMS.length;
+  const rowH = narrow ? 15 : 16, gap = narrow ? 12 : 14, gH = rowH * arms.length;
   const H = top + groups.length * gH + (groups.length - 1) * gap + bottom;
   const [d0, d1] = domain;
   const x = (v) => left + ((v - d0) / (d1 - d0)) * (W - left - right);
@@ -412,7 +439,7 @@ function dotChart(el, { rows, groups, domain, ticks, fmt, label }) {
   groups.forEach((g, gi) => {
     const y0 = top + gi * (gH + gap);
     s += `<text class="glabel" x="0" y="${y0 + gH / 2 + 4}">${esc(g)}</text>`;
-    ARMS.forEach((a, ai) => {
+    arms.forEach((a, ai) => {
       const r = rows.find((q) => q.group === g && q.arm === a.id);
       if (!r || r.v == null) return;
       const y = y0 + ai * rowH + rowH / 2;
@@ -456,6 +483,30 @@ chart('chart-cost', (el) => dotChart(el, {
   rows: DATA.other.filter((r) => n(r.tokens_per_right) != null).map((r) => ({ group: r.model, arm: r.arm, v: +r.tokens_per_right, lo: +r.tokens_lo, hi: +r.tokens_hi,
     tip: `${r.model} · ${armOf(r.arm).name}: ${int(+r.tokens_per_right)} tokens and ${r.seconds_per_right}s per right answer` })),
 }));
+
+// Fixing the tools: before / after / governed + SQL
+const FIX = [
+  { id: 'before', name: 'Fixed tools, first run', color: 'var(--muted)' },
+  { id: 'after', name: 'Fixed tools, after the fixes', color: 'var(--tools)' },
+  { id: 'gold', name: 'Governed data + SQL', color: 'var(--gov)' },
+];
+document.getElementById('legend-fix').innerHTML = FIX.map((a) => `<span><i class="sw" style="background:${a.color}"></i>${a.name}</span>`).join('');
+chart('chart-fix', (el) => {
+  const rows = [];
+  DATA.rerun.forEach((r) => FIX.forEach((a) => {
+    const v = +r[a.id + '_pct'];
+    rows.push({ group: r.model, arm: a.id, v, tip: `${r.model} · ${a.name}: ${v.toFixed(1)}% right` });
+  }));
+  dotChart(el, { rows, groups: MODELS, domain: [75, 95], ticks: [75, 80, 85, 90, 95], fmt: (t) => t + '%', label: (r) => r.v.toFixed(1) + '%', arms: FIX });
+});
+(() => {
+  let h = '<thead><tr><th>Model</th><th>Sessions using SQL</th><th>SQL calls</th><th>Fixed tools, before → after</th></tr></thead><tbody>';
+  DATA.rerun.forEach((r) => {
+    const d = +r.after_pct - +r.before_pct;
+    h += `<tr><td>${esc(r.model)}</td><td>${r.sql_sessions} of 60</td><td>${r.sql_calls}</td><td>${(+r.before_pct).toFixed(1)}% → ${(+r.after_pct).toFixed(1)}% <span class="note">(${d > 0 ? '+' : d < 0 ? '−' : ''}${Math.abs(d).toFixed(1)})</span></td></tr>`;
+  });
+  document.getElementById('tbl-sql').innerHTML = h + '</tbody>';
+})();
 
 // Made-up numbers
 (() => {
