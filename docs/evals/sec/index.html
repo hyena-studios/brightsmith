@@ -179,7 +179,7 @@
 <header class="hero wrap">
   <div class="kicker">An eval on SEC data · December 2026</div>
   <h1>Does AI need a data platform? Give it <em>clean data</em> and let it write its own SQL.</h1>
-  <p class="lede">A popular take says to skip the data platform: hand a frontier model raw files and a SQL tool and let it rip. I expected my governed tools to beat that easily. I tested it with 200 financial questions, six models from Anthropic and OpenAI, and three ways to give them the data. Raw data did well. Governed data with SQL did better: the most accurate setup or within a point of it on five of six models, steadier answers, and almost no made-up numbers. The fixed tools I expected to win turned out to be an equalizer: every model scored about the same through them. And when I fixed the tools from their own mistakes, accuracy didn't move.</p>
+  <p class="lede">A popular take says to skip the data platform: hand a frontier model raw files and a SQL tool and let it rip. I expected my governed tools to beat that easily. I tested it with 200 financial questions, six models from Anthropic and OpenAI, and three ways to give them the data. Raw data did well. Governed data with SQL did better: the most accurate setup or within a point of it on five of six models, steadier answers, and almost no made-up numbers. The fixed tools I expected to win turned out to be an equalizer: every model scored about the same through them. And when I fixed the tools from their own mistakes, accuracy barely moved.</p>
   <div class="byline"><span><strong>Jeff Cernauske</strong></span><span>Data built with <a href="https://github.com/hyena-studios/brightsmith">Brightsmith</a></span><span class="num">14,400 graded answers</span><span><a href="https://github.com/hyena-studios/brightsmith-example-sec/blob/main/docs/white-paper.md">White paper</a></span></div>
 </header>
 
@@ -288,10 +288,10 @@
 
 <section class="block wrap" id="fixes">
   <div class="eyebrow">07 · FIXING THE TOOLS</div>
-  <h2>I fixed the tools using their own mistakes. Accuracy didn't move.</h2>
+  <h2>I fixed the tools using their own mistakes. They barely improved.</h2>
   <div class="prose">
     <p>The fixed tools' misses were easy to list: per-share figures across splits, "first reported or restated" labels, restated and refused figures, and questions no tool covered. So I wrote three specs from those misses and had the agents build them: split-aware per-share figures, clearer restatement and refusal behaviour, and a SQL tool beside the fixed tools, so a model the tools couldn't serve could fall back to SQL over the same governed tables. Then I ran all six models through the fixed tools again, three runs each.</p>
-    <p>This was the friendliest test the fixes could get: they were built from these exact questions. Accuracy moved less than <span class="num">2</span> points on every model, and the governed data + SQL setup still beat the tools on every model but Luna.</p>
+    <p>This was the friendliest test the fixes could get: they were built from these exact questions. They did help where they aimed: on the <span class="num">29</span> questions the tools kept missing, right answers rose from <span class="num">4%</span> to <span class="num">11%</span>. But only one of those became reliably right, small slips elsewhere gave back about half the gain, and overall accuracy moved less than <span class="num">2</span> points on every model. The governed data + SQL setup still beat the tools on every model but Luna.</p>
   </div>
   <div class="figure">
     <div class="legend" id="legend-fix"></div>
@@ -319,7 +319,7 @@
   <div class="wrong prose">
     <h3>What I got wrong</h3>
     <p>I expected the fixed tools to be the most accurate setup. They weren't. I also half-suspected that the governance my pipeline generates, the glossary, contracts, quality rules and descriptions, was ceremony a model would never use. The governed data turned out to be the most valuable thing in the stack. I can't credit the descriptions on their own: the test gave them to the model together with the cleaned tables.</p>
-    <p>What surprised me most is the equalizer. That's a real benefit for running AI at scale, as long as you watch where the tools fail and build the next tool from that evidence, not from a guess. My first round of fixes didn't move the needle, and without the eval I'd have shipped it believing it helped.</p>
+    <p>What surprised me most is the equalizer. That's a real benefit for running AI at scale, as long as you watch where the tools fail and build the next tool from that evidence, not from a guess. My first round of fixes barely moved the needle, and without the eval I'd have shipped it believing it helped.</p>
     <p>So <a href="https://github.com/hyena-studios/brightsmith">Brightsmith</a> will serve its data products over SQL, with the descriptions, quality checks and lineage alongside, keep the fixed tools for small models and scale, and record when a model reaches for SQL because no tool fits. That signal decides what gets built next.</p>
     <p>There isn't going to be a one-size-fits-all answer to this any time soon. Building the evals to pick the right setup for each use case will be the second most valuable skill in 2027. The most valuable will be the domain knowledge to tell whether an answer is right.</p>
   </div>
