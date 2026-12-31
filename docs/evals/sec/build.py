@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).parent
-NAMES = ["followup", "accuracy", "other", "categories", "companies", "hypotheses"]
+NAMES = ["followup", "accuracy", "other", "categories", "companies", "hypotheses", "rerun"]
 
 data = {}
 for name in NAMES:

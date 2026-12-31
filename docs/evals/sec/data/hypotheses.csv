@@ -1,0 +1,8 @@
+id,hypothesis,verdict,why
+H1,"On Opus and Sonnet, governed and raw are within 3 points of each other on accuracy",inconclusive,"Sonnet: almost exactly tied, but the plausible range runs slightly past 3 points. Opus: raw ahead by 5, with a plausible range of 1 to 9 points."
+H2,"On Haiku, governed beats raw on accuracy by 5 points or more",inconclusive,Governed ahead by 2 points; the plausible range runs from 2 behind to 6 ahead.
+H3,Governed gives the same answer across repeated asks more often than raw,holds,"Same answer every time: Haiku 89% vs 80%, Sonnet 92% vs 76%. Too large a gap to be chance."
+H4,Governed answers cite a filing that checks out more often than raw,does not hold,"Raw slightly ahead on every model, but within each other's plausible range."
+H5,"Without tools, models score far lower on lesser-known companies",holds,"Memory's gap: Haiku 33, Sonnet 46, Opus 44 points"
+H6,"Governed uses fewer tokens per right answer than raw on Haiku, but more on Opus",does not hold,"Governed used fewer tokens on Haiku (903 vs 1,807) and also on Opus (644 vs 768)."
+H7,Both data arms decline unanswerable questions more often than memory,holds,"All three models, both data arms, p < 0.01"
