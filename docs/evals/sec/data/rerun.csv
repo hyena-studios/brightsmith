@@ -1,0 +1,7 @@
+model,before_pct,after_pct,gold_pct,sql_sessions,sql_calls
+Haiku,82.8,82.0,86.4,3,5
+Sonnet,84.2,84.2,89.1,24,69
+Opus,85.0,85.2,87.5,3,8
+GPT-6 Luna,84.0,84.7,80.0,3,28
+GPT-6.2 Sol,85.2,87.0,89.4,20,100
+GPT-6.2 Astra,85.4,86.4,89.6,12,34

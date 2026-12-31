@@ -1,0 +1,7 @@
+model,vendor,runs,raw_right_pct,governed_right_pct,gold_right_pct,diff_pts,diff_lo,diff_hi,gold_vs_raw_pts,gold_vs_raw_lo,gold_vs_raw_hi,gold_vs_gov_pts,gold_vs_gov_lo,gold_vs_gov_hi,raw_consistent_pct,governed_consistent_pct,gold_consistent_pct,raw_invented,governed_invented,gold_invented,source
+Haiku,Anthropic,3,79.8,82.2,85.5,2.3,-1.7,6.2,5.7,2.3,9.2,3.3,0.8,6.0,79.5,88.5,94.5,1,0,0,main run
+Sonnet,Anthropic,3,82.8,83.3,88.2,0.5,-3.3,4.2,5.3,2.0,8.7,4.8,2.5,7.5,75.5,92.0,90.5,0,0,0,main run
+Opus,Anthropic,3,87.8,84.5,86.8,-3.3,-7.2,0.3,-1.0,-4.2,2.0,2.3,-0.5,5.3,86.0,85.5,92.0,2,0,0,follow-up
+GPT-6 Luna,OpenAI,3,57.3,83.2,79.7,25.8,20.2,31.5,22.3,17.0,27.7,-3.5,-7.0,0.0,65.0,88.5,70.5,1,0,2,follow-up
+GPT-6.2 Sol,OpenAI,3,87.8,84.3,88.8,-3.5,-7.2,-0.2,1.0,-1.2,3.2,4.5,2.0,7.3,92.0,92.0,91.0,3,0,0,follow-up
+GPT-6.2 Astra,OpenAI,3,86.3,84.5,88.7,-1.8,-5.7,2.0,2.3,-0.7,5.5,4.2,1.5,7.2,94.5,94.5,97.0,2,0,0,follow-up

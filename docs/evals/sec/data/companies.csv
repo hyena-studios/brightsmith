@@ -1,0 +1,37 @@
+key,model,arm,group,n,right_pct,right_lo,right_hi
+Haiku Raw SQL in_pipeline,Haiku,Raw SQL,"Apple, Alphabet",360,81.7,77.3,85.3
+Haiku Raw SQL held_out,Haiku,Raw SQL,"AZZ, Express",240,77.1,71.4,81.9
+Haiku Governed in_pipeline,Haiku,Governed,"Apple, Alphabet",360,78.6,74.1,82.5
+Haiku Governed held_out,Haiku,Governed,"AZZ, Express",240,87.5,82.7,91.1
+Haiku Gold SQL in_pipeline,Haiku,Gold SQL,"Apple, Alphabet",360,83.1,78.8,86.6
+Haiku Gold SQL held_out,Haiku,Gold SQL,"AZZ, Express",240,89.2,84.6,92.5
+Sonnet Raw SQL in_pipeline,Sonnet,Raw SQL,"Apple, Alphabet",360,83.9,79.7,87.3
+Sonnet Raw SQL held_out,Sonnet,Raw SQL,"AZZ, Express",240,81.2,75.8,85.7
+Sonnet Governed in_pipeline,Sonnet,Governed,"Apple, Alphabet",360,79.4,75.0,83.3
+Sonnet Governed held_out,Sonnet,Governed,"AZZ, Express",240,89.2,84.6,92.5
+Sonnet Gold SQL in_pipeline,Sonnet,Gold SQL,"Apple, Alphabet",360,85.3,81.2,88.6
+Sonnet Gold SQL held_out,Sonnet,Gold SQL,"AZZ, Express",240,92.5,88.5,95.2
+Opus Raw SQL in_pipeline,Opus,Raw SQL,"Apple, Alphabet",360,86.9,83.1,90.0
+Opus Raw SQL held_out,Opus,Raw SQL,"AZZ, Express",240,89.2,84.6,92.5
+Opus Governed in_pipeline,Opus,Governed,"Apple, Alphabet",360,80.0,75.6,83.8
+Opus Governed held_out,Opus,Governed,"AZZ, Express",240,91.2,87.0,94.2
+Opus Gold SQL in_pipeline,Opus,Gold SQL,"Apple, Alphabet",360,85.6,81.5,88.8
+Opus Gold SQL held_out,Opus,Gold SQL,"AZZ, Express",240,88.8,84.1,92.2
+GPT-6 Luna Raw SQL in_pipeline,GPT-6 Luna,Raw SQL,"Apple, Alphabet",360,70.8,65.9,75.3
+GPT-6 Luna Raw SQL held_out,GPT-6 Luna,Raw SQL,"AZZ, Express",240,37.1,31.2,43.4
+GPT-6 Luna Governed in_pipeline,GPT-6 Luna,Governed,"Apple, Alphabet",360,78.9,74.4,82.8
+GPT-6 Luna Governed held_out,GPT-6 Luna,Governed,"AZZ, Express",240,89.6,85.1,92.8
+GPT-6 Luna Gold SQL in_pipeline,GPT-6 Luna,Gold SQL,"Apple, Alphabet",360,77.5,72.9,81.5
+GPT-6 Luna Gold SQL held_out,GPT-6 Luna,Gold SQL,"AZZ, Express",240,82.9,77.6,87.2
+GPT-6.2 Sol Raw SQL in_pipeline,GPT-6.2 Sol,Raw SQL,"Apple, Alphabet",360,85.8,81.9,89.1
+GPT-6.2 Sol Raw SQL held_out,GPT-6.2 Sol,Raw SQL,"AZZ, Express",240,90.8,86.5,93.9
+GPT-6.2 Sol Governed in_pipeline,GPT-6.2 Sol,Governed,"Apple, Alphabet",360,79.7,75.3,83.6
+GPT-6.2 Sol Governed held_out,GPT-6.2 Sol,Governed,"AZZ, Express",240,91.2,87.0,94.2
+GPT-6.2 Sol Gold SQL in_pipeline,GPT-6.2 Sol,Gold SQL,"Apple, Alphabet",360,85.8,81.9,89.1
+GPT-6.2 Sol Gold SQL held_out,GPT-6.2 Sol,Gold SQL,"AZZ, Express",240,93.3,89.4,95.9
+GPT-6.2 Astra Raw SQL in_pipeline,GPT-6.2 Astra,Raw SQL,"Apple, Alphabet",360,85.0,80.9,88.3
+GPT-6.2 Astra Raw SQL held_out,GPT-6.2 Astra,Raw SQL,"AZZ, Express",240,88.3,83.7,91.8
+GPT-6.2 Astra Governed in_pipeline,GPT-6.2 Astra,Governed,"Apple, Alphabet",360,80.0,75.6,83.8
+GPT-6.2 Astra Governed held_out,GPT-6.2 Astra,Governed,"AZZ, Express",240,91.2,87.0,94.2
+GPT-6.2 Astra Gold SQL in_pipeline,GPT-6.2 Astra,Gold SQL,"Apple, Alphabet",360,86.4,82.5,89.5
+GPT-6.2 Astra Gold SQL held_out,GPT-6.2 Astra,Gold SQL,"AZZ, Express",240,92.1,88.0,94.9
